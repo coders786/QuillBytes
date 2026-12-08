@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import type { ComposeFilePayload, ComposeRestorePayload } from "@/lib/api";
-import { extractApiKeyFromRequest, extractStatusCode } from "@/lib/server/ai/models";
+import { extractGroqApiKeyFromRequest } from "@/lib/server/ai/groq";
+import {
+  extractApiKeyFromRequest,
+  extractStatusCode,
+  formatAiError,
+} from "@/lib/server/ai/models";
 import {
   emptyIntake,
   runOrchestratedTurnWorkflow,
@@ -95,6 +100,7 @@ export async function POST(req: Request) {
         paperModel: body.paper_model,
         thinkingLevel: body.thinking_level,
         apiKey: extractApiKeyFromRequest(req),
+        groqApiKey: extractGroqApiKeyFromRequest(req),
         memoryIndex: body.memory_index,
         template: body.template,
         templateBaseHtml: body.template_base_html,
@@ -105,7 +111,7 @@ export async function POST(req: Request) {
       const msg = err instanceof Error ? err.message : String(err);
       session.messages.push({
         role: "assistant",
-        text: "I hit a snag on my side — please send that again in a moment. (Aik masla aa gaya — meharbani kar ke dobara bhej dein.)",
+        text: formatAiError(err),
         meta: {
           engine_error: true,
           engine_error_reason: msg.slice(0, 300),

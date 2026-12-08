@@ -100,6 +100,7 @@ export function queuedFetch(
 const queuedFetchRetry = queuedFetch;
 
 export const BYOK_STORAGE_KEY = "sd_byok_gemini";
+export const GROQ_BYOK_STORAGE_KEY = "sd_byok_groq";
 
 export function getByokKey(): string {
   if (typeof window === "undefined") return "";
@@ -127,11 +128,40 @@ export function setByokKey(key: string): boolean {
   }
 }
 
+export function getGroqByokKey(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    const raw = window.localStorage.getItem(GROQ_BYOK_STORAGE_KEY) || "";
+    const clean = raw.trim().replace(/[\r\n\t]/g, "");
+    return clean.length >= 20 ? clean : "";
+  } catch {
+    return "";
+  }
+}
+
+export function setGroqByokKey(key: string): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const clean = (key || "").trim().replace(/[\r\n\t]/g, "");
+    if (clean) {
+      window.localStorage.setItem(GROQ_BYOK_STORAGE_KEY, clean);
+    } else {
+      window.localStorage.removeItem(GROQ_BYOK_STORAGE_KEY);
+    }
+    window.dispatchEvent(new CustomEvent("sd-groq-key-change"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function getHeaders(customHeaders: Record<string, string> = {}) {
   const byok = getByokKey();
+  const groqByok = getGroqByokKey();
   return {
     "x-institution-id": getGuestId(),
     ...(byok ? { "x-gemini-key": byok } : {}),
+    ...(groqByok ? { "x-groq-key": groqByok } : {}),
     ...customHeaders,
   };
 }
@@ -231,7 +261,7 @@ export interface JobStartResponse {
 
 /** Options for starting an extraction job — per-run engine selection. */
 export interface ExtractStreamOptions {
-  /** Whitelisted Gemini model id (e.g. "gemini-3.7-flash"). Omit for engine default. */
+  /** Whitelisted Gemini model id (e.g. "gemini-3.5-flash-lite"). Omit for engine default. */
   model?: string;
   /** Thinking level: low | medium | high. Omit for engine default. */
   thinkingLevel?: string;
@@ -1177,6 +1207,7 @@ export interface ChatModelOption {
   id: string;
   label: string;
   desc: string;
+  badge?: string;
 }
 
 export const CHAT_MODELS: ChatModelOption[] = [
@@ -1189,6 +1220,11 @@ export const CHAT_MODELS: ChatModelOption[] = [
     id: "gemini-3.1-flash-lite",
     label: "Gemini 3.1 Lite",
     desc: "Fast reply aur chhoti edits ke liye",
+  },
+  {
+    id: "gemini-3.5-flash-lite",
+    label: "Gemini 3.5 Lite",
+    desc: "High-throughput chat aur draft (no Search on Free Tier)",
   },
   {
     id: "gemini-3.6-flash",
@@ -1217,6 +1253,8 @@ const LEGACY_CHAT_MODELS = new Set([
   "gemini-3.1-pro-preview",
   "gemini-2.5-flash",
   "gemini-2.5-pro",
+  "gemini-3.5-flash",
+  "gemini-3.7-flash",
 ]);
 
 const CHAT_MODEL_KEY = "sd_chat_model";
@@ -1278,19 +1316,14 @@ export const PAPER_MODELS: ChatModelOption[] = [
     desc: "Quick draft aur fast changes ke liye",
   },
   {
-    id: "gemini-3.5-flash",
-    label: "Gemini 3.5",
-    desc: "Fast speed mein clean aur simple layout",
+    id: "gemini-3.5-flash-lite",
+    label: "Gemini 3.5 Lite",
+    desc: "Fast throughput draft (Free Tier par Search band hota hai)",
   },
   {
     id: "gemini-3.6-flash",
     label: "Gemini 3.6",
     desc: "Full sections ke sath clean exam papers",
-  },
-  {
-    id: "gemini-3.7-flash",
-    label: "Gemini 3.7",
-    desc: "Urdu aur English dono mein balanced quality",
   },
   {
     id: "gemini-3.8-flash",
@@ -1301,6 +1334,12 @@ export const PAPER_MODELS: ChatModelOption[] = [
     id: "gemini-4-hydrogen",
     label: "Gemini 4",
     desc: "Photo se writing parhne aur tough board papers ke liye",
+  },
+  {
+    id: "openai/gpt-oss-120b",
+    label: "Groq GPT-OSS 120B",
+    badge: "OSS · Papers Only",
+    desc: "Sirf paper generation ke liye — Groq API key zaroori hai (search + code)",
   },
 ];
 
@@ -2319,6 +2358,7 @@ export interface SkillEvent {
    *  card in-chat AND fires the outside-the-website notification. */
   attempt?: number;
   max_attempts?: number;
+  retries_attempted?: number;
   label?: string;
   /** status/heartbeat events (#58) — the engine's self-replacing liveness
    *  tick ("Quill soch raha hai · 42s") during the silent thinking window. */
@@ -2339,13 +2379,24 @@ export class StreamTurnError extends Error {
   status?: number;
   engine: boolean;
   upstream?: number;
+  retriesAttempted?: number;
   /** The backend's raw exception trace (dev_debug) — dev panel only. */
   devDebug?: Record<string, unknown>;
-  constructor(message: string, opts?: { status?: number; engine?: boolean; upstream?: number; devDebug?: Record<string, unknown> }) {
+  constructor(
+    message: string,
+    opts?: {
+      status?: number;
+      engine?: boolean;
+      upstream?: number;
+      retriesAttempted?: number;
+      devDebug?: Record<string, unknown>;
+    }
+  ) {
     super(message);
     this.status = opts?.status;
     this.engine = opts?.engine ?? false;
     this.upstream = opts?.upstream;
+    this.retriesAttempted = opts?.retriesAttempted;
     this.devDebug = opts?.devDebug;
   }
 }
@@ -2357,11 +2408,11 @@ export class StreamTurnError extends Error {
 // re-sends — bounded, every attempt announced. Engine codes are the
 // BACKEND's half: the server announces + retries inside the stream.
 export const RETRY_MAX_ATTEMPTS = 3;
-const RETRYABLE_STATUSES = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
+const RETRYABLE_STATUSES = new Set([408, 409, 425, 500, 502, 503, 504]);
 
-/** undefined (a network death — no status at all) counts as retryable. */
+/** Only retry pre-stream transport blips — NEVER auto-retry 429 or blind aborts. */
 export function isRetryableStatus(status?: number): boolean {
-  return status === undefined || RETRYABLE_STATUSES.has(status);
+  return status !== undefined && RETRYABLE_STATUSES.has(status);
 }
 
 /** Stream one teacher turn with LIVE skill events. Not on the FIFO queue —
@@ -2447,6 +2498,7 @@ export async function streamComposeTurn(
             status: ev.status_code ?? 503,
             engine: true,
             upstream: ev.upstream_status,
+            retriesAttempted: ev.retries_attempted,
             devDebug: ev.dev_debug,
           });
         }

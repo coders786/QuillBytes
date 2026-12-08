@@ -7,7 +7,7 @@
     "build": "NODE_ENV=production next build",
     "start": "NODE_ENV=production node server.ts",
     "lint": "eslint .",
-    "test": "npx tsx --test src/lib/server/ai/*.test.ts"
+    "test": "npx tsx --test src/lib/*.test.ts src/lib/server/ai/*.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.6.1",
@@ -15,6 +15,7 @@
     "clsx": "^2.1.1",
     "fflate": "^0.8.3",
     "firebase": "^13.4.0",
+    "groq-sdk": "^1.6.0",
     "html2canvas": "^1.4.1",
     "jspdf": "^3.0.1",
     "motion": "^15.0.0",

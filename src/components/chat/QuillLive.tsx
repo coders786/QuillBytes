@@ -542,8 +542,8 @@ function FloatingVoicePen({
     ) {
       return status;
     }
-    if (thinkingLive) return "Thinking…";
     if (speaking) return "Speaking (speak to interrupt)";
+    if (thinkingLive) return "Thinking…";
     if (muted) return "Mic muted";
     return "Listening…";
   }, [error, isReconnecting, phase, status, appTool, thinkingLive, speaking, muted]);

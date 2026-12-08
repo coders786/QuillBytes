@@ -100,6 +100,7 @@ export async function runSearchGroundingWorkflow(
       smartSearch.fallbackChain,
       {
         timeoutMs: opts.timeoutMs ?? SEARCH_TIMEOUT_MS,
+        maxRetries: opts.allowDegrade ? 0 : 1,
         allowToolStripOn400: true,
         stage: "grounding",
         complexity: smartSearch.complexity,
@@ -317,6 +318,7 @@ GATHER IN CLEAR SUMMARY:
       smartPrimary.fallbackChain,
       {
         timeoutMs: SEARCH_TIMEOUT_MS,
+        maxRetries: 1,
         allowToolStripOn400: true,
         stage: "research_primary",
         complexity: smartPrimary.complexity,
@@ -343,6 +345,7 @@ GATHER IN CLEAR SUMMARY:
         smartSecondary.fallbackChain,
         {
           timeoutMs: SEARCH_TIMEOUT_MS,
+          maxRetries: 0,
           allowToolStripOn400: true,
           stage: "research_secondary",
           complexity: smartSecondary.complexity,
@@ -476,6 +479,7 @@ GATHER IN CLEAR SUMMARY:
           smartExtract.fallbackChain,
           {
             timeoutMs: 25000,
+            maxRetries: 0,
             allowToolStripOn400: true,
             stage: "candidate_extract",
             complexity: smartExtract.complexity,

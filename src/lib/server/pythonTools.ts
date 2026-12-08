@@ -32,7 +32,10 @@ export interface ScrapedUrlResult {
   byte_length?: number;
   discovered_pdfs?: string[];
   discovered_gdrive?: string[];
+  discovered_iframes?: string[];
+  discovered_download_pages?: string[];
   attached_pdf?: ScrapedPdfData;
+  attached_pdfs?: ScrapedPdfData[];
   pdf_base64?: string;
   needs_vision_ocr?: boolean;
   vision_summary?: string;
@@ -118,6 +121,9 @@ export async function fetchUrlOrGdrivePdf(
     ai?: GoogleGenAI;
     focusPrompt?: string;
     followPdf?: boolean;
+    maxLinks?: number;
+    skipVisionOcr?: boolean;
+    keepScannedPdfBytes?: boolean;
     thinkingLevel?: string;
   } = {}
 ): Promise<ScrapedUrlResult> {
@@ -134,10 +140,12 @@ export async function fetchUrlOrGdrivePdf(
         "fetch_url",
         "--url",
         cleanUrl,
+        "--max-links",
+        String(opts.maxLinks ?? 5),
         ...(opts.followPdf === false ? [] : ["--follow-pdf"]),
       ],
       undefined,
-      20000
+      25000
     );
   } catch (err) {
     return {
@@ -154,8 +162,7 @@ export async function fetchUrlOrGdrivePdf(
     return { ok: false, url: cleanUrl, error: "Malformed scraper output" };
   }
 
-  // If a downloaded PDF (direct or Google Drive) has scanned/Urdu glyphs that pure-Python
-  // zlib extraction couldn't decode into clean readable text, pass the PDF bytes directly via Smart Vision PDF routing.
+  // Only invoke secondary Vision OCR if caller explicitly allows another AI call (!skipVisionOcr)
   const pdfTarget =
     parsed.kind === "pdf" && parsed.pdf_base64 && parsed.needs_vision_ocr
       ? parsed
@@ -163,7 +170,7 @@ export async function fetchUrlOrGdrivePdf(
       ? parsed.attached_pdf
       : null;
 
-  if (pdfTarget?.pdf_base64 && opts.ai) {
+  if (pdfTarget?.pdf_base64 && opts.ai && !opts.skipVisionOcr) {
     const smartPdf = selectSmartModel({
       stage: "vision_pdf",
       isOcr: true,
@@ -219,10 +226,17 @@ export async function fetchUrlOrGdrivePdf(
     }
   }
 
-  // Strip massive base64 before returning into model tool history
-  delete parsed.pdf_base64;
-  if (parsed.attached_pdf) {
-    delete parsed.attached_pdf.pdf_base64;
+  // Strip massive base64 unless caller wants to attach scanned PDF bytes directly to the single Hydrogen call
+  if (!opts.keepScannedPdfBytes) {
+    delete parsed.pdf_base64;
+    if (parsed.attached_pdf) {
+      delete parsed.attached_pdf.pdf_base64;
+    }
+    if (Array.isArray(parsed.attached_pdfs)) {
+      for (const ap of parsed.attached_pdfs) {
+        delete ap.pdf_base64;
+      }
+    }
   }
   return parsed;
 }

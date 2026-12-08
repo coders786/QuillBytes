@@ -105,6 +105,7 @@ async function openGeminiLiveSession(opts: {
       includeThoughts,
       smartArgue,
       systemContext,
+      fastVad: true,
     });
 
     ai.live

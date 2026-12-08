@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Behavior, ThinkingLevel } from "@google/genai";
+import { Behavior, EndSensitivity, StartSensitivity, ThinkingLevel } from "@google/genai";
 import {
   DEFAULT_LIVE_VOICE,
   LIVE_EXTENDED_THINKING_MODEL,
@@ -58,6 +58,12 @@ test("buildLiveConnectConfig attaches web_search function tools on 3.1/3.8 Live 
 
   assert.equal(primaryCfg.thinkingConfig, undefined);
   assert.deepEqual(primaryCfg.sessionResumption, { handle: "handle_123" });
+  assert.deepEqual(primaryCfg.realtimeInputConfig?.automaticActivityDetection, {
+    startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_LOW,
+    endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
+    prefixPaddingMs: 180,
+    silenceDurationMs: 650,
+  });
   assert.equal(supportsBuiltInLiveSearch(LIVE_PRIMARY_MODEL), false);
   assert.equal(supportsBuiltInLiveSearch(LIVE_FALLBACK_MODEL), false);
   assert.equal(supportsBuiltInLiveSearch(LIVE_NATIVE_AUDIO_LATEST), true);

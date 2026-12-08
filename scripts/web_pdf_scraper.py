@@ -96,6 +96,29 @@ def normalize_gdrive_or_docs_url(url: str) -> dict:
     return {"kind": "standard", "download_url": url}
 
 
+AD_OR_SOCIAL_IFRAME_RE = re.compile(
+    r"(?:doubleclick\.net|googlesyndication\.com|googletagmanager\.com|facebook\.com/plugins|platform\.twitter\.com|recaptcha)",
+    re.I,
+)
+
+
+def unwrap_embedded_viewer_url(abs_url: str) -> str:
+    """Unwraps Google Docs / PDF.js / Viewer iframe URLs like ?url=... or ?file=... into the direct target URL."""
+    try:
+        parsed = urllib.parse.urlparse(abs_url)
+        host = (parsed.hostname or "").lower()
+        path = (parsed.path or "").lower()
+        qs = urllib.parse.parse_qs(parsed.query)
+        if ("docs.google.com" in host and ("/gview" in path or "/viewer" in path)) or "pdfjs" in path or "viewer" in path:
+            for param in ("url", "file", "src", "doc", "pdf"):
+                vals = qs.get(param)
+                if vals and vals[0].startswith(("http://", "https://")):
+                    return vals[0]
+    except Exception:
+        pass
+    return abs_url
+
+
 class CleanHtmlExtractor(HTMLParser):
     def __init__(self, base_url: str):
         super().__init__()
@@ -106,32 +129,49 @@ class CleanHtmlExtractor(HTMLParser):
         self.text_chunks = []
         self.pdf_links = []
         self.gdrive_links = []
+        self.iframe_links = []
+        self.download_page_links = []
         self._seen_links = set()
+
+    def _classify_and_record(self, raw_val: str, tag: str = "", attr_key: str = ""):
+        val = (raw_val or "").strip()
+        if not val or val.startswith(("#", "javascript:", "mailto:", "data:")):
+            return
+        abs_url = urllib.parse.urljoin(self.base_url, val)
+        unwrapped = unwrap_embedded_viewer_url(abs_url)
+        for candidate in (unwrapped, abs_url):
+            if not candidate.startswith(("http://", "https://")):
+                continue
+            if candidate in self._seen_links:
+                continue
+            low = candidate.lower()
+            if "drive.google.com" in low or "docs.google.com/document" in low or "drive.usercontent.google.com" in low:
+                self._seen_links.add(candidate)
+                self.gdrive_links.append(candidate)
+            elif ".pdf" in low or "/download" in low and ("pdf" in low or "paper" in low):
+                self._seen_links.add(candidate)
+                self.pdf_links.append(candidate)
+            elif tag in ("iframe", "frame", "embed", "object") and attr_key in ("src", "data-src", "data"):
+                if not AD_OR_SOCIAL_IFRAME_RE.search(low) and "youtube.com/embed" not in low:
+                    self._seen_links.add(candidate)
+                    self.iframe_links.append(candidate)
+            elif tag == "a" and any(kw in low for kw in ("download", "model-paper", "past-paper", "syllabus", "notes", "sindhi", "class-10", "10th")):
+                self._seen_links.add(candidate)
+                self.download_page_links.append(candidate)
 
     def handle_starttag(self, tag, attrs):
         t = tag.lower()
+        attr_map = dict(attrs)
+        for key in ("href", "src", "data-src", "data-href", "data-url", "data"):
+            if key in attr_map:
+                self._classify_and_record(attr_map.get(key) or "", t, key)
+
         if t in ("script", "style", "noscript", "svg", "iframe"):
             self.skip_depth += 1
         elif t == "title":
             self.in_title = True
         elif t in ("p", "br", "li", "h1", "h2", "h3", "h4", "tr", "div"):
             self.text_chunks.append("\n")
-
-        attr_map = dict(attrs)
-        for key in ("href", "src", "data-href", "data-url"):
-            val = (attr_map.get(key) or "").strip()
-            if not val or val.startswith(("#", "javascript:", "mailto:")):
-                continue
-            abs_url = urllib.parse.urljoin(self.base_url, val)
-            if abs_url in self._seen_links:
-                continue
-            low = abs_url.lower()
-            if "drive.google.com" in low or "docs.google.com/document" in low or "drive.usercontent.google.com" in low:
-                self._seen_links.add(abs_url)
-                self.gdrive_links.append(abs_url)
-            elif ".pdf" in low:
-                self._seen_links.add(abs_url)
-                self.pdf_links.append(abs_url)
 
     def handle_endtag(self, tag):
         t = tag.lower()
@@ -147,6 +187,18 @@ class CleanHtmlExtractor(HTMLParser):
             clean = data.strip()
             if clean:
                 self.text_chunks.append(clean + " ")
+
+
+def scan_raw_html_for_embedded_links(raw_html: str, base_url: str, parser: CleanHtmlExtractor):
+    """Finds PDF / Google Drive / iframe links embedded inside JS configs or attributes missed by HTML tags."""
+    for m in re.finditer(
+        r"""https?://(?:drive\.google\.com|docs\.google\.com|drive\.usercontent\.google\.com)[^\s"'<>\\)]+""",
+        raw_html,
+        re.I,
+    ):
+        parser._classify_and_record(html.unescape(m.group(0)), "raw", "href")
+    for m in re.finditer(r"""https?://[^\s"'<>\\)]+\.pdf(?:\?[^\s"'<>\\)]*)?""", raw_html, re.I):
+        parser._classify_and_record(html.unescape(m.group(0)), "raw", "href")
 
 
 def build_opener():
@@ -206,10 +258,16 @@ def extract_pdf_text_pure_python(pdf_bytes: bytes) -> str:
                 texts.append(printable)
     joined = " ".join(texts)
     joined = re.sub(r"\s+", " ", joined).strip()
-    return joined[:12000]
+    return joined[:16000]
 
 
-def fetch_url_or_gdrive(url: str, timeout: int = 15, follow_pdf: bool = True) -> dict:
+def fetch_url_or_gdrive(
+    url: str,
+    timeout: int = 15,
+    follow_pdf: bool = True,
+    max_links: int = 5,
+    depth: int = 0,
+) -> dict:
     if not is_safe_public_url(url):
         return {"ok": False, "url": url, "error": "URL blocked or invalid scheme"}
 
@@ -276,10 +334,41 @@ def fetch_url_or_gdrive(url: str, timeout: int = 15, follow_pdf: bool = True) ->
         parser.feed(decoded)
     except Exception:
         pass
+    scan_raw_html_for_embedded_links(decoded, final_url, parser)
 
     clean_text = html.unescape("".join(parser.text_chunks))
     clean_text = re.sub(r"[ \t]+", " ", clean_text)
     clean_text = re.sub(r"\n{3,}", "\n\n", clean_text).strip()[:16000]
+
+    iframe_texts = []
+    if depth < 2 and parser.iframe_links:
+        for iframe_url in parser.iframe_links[:3]:
+            if iframe_url == url or iframe_url == final_url:
+                continue
+            sub_iframe = fetch_url_or_gdrive(
+                iframe_url,
+                timeout=10,
+                follow_pdf=False,
+                max_links=max(1, max_links - 1),
+                depth=depth + 1,
+            )
+            if not sub_iframe.get("ok"):
+                continue
+            if sub_iframe.get("kind") == "pdf":
+                if iframe_url not in parser.pdf_links and iframe_url not in parser.gdrive_links:
+                    parser.pdf_links.append(iframe_url)
+            else:
+                if sub_iframe.get("text"):
+                    iframe_texts.append(f"[IFRAME {iframe_url}]\n{sub_iframe['text'][:5000]}")
+                for p in sub_iframe.get("discovered_pdfs") or []:
+                    if p not in parser.pdf_links:
+                        parser.pdf_links.append(p)
+                for g in sub_iframe.get("discovered_gdrive") or []:
+                    if g not in parser.gdrive_links:
+                        parser.gdrive_links.append(g)
+
+    if iframe_texts:
+        clean_text = (clean_text + "\n\n" + "\n\n".join(iframe_texts)).strip()[:20000]
 
     result = {
         "ok": True,
@@ -288,17 +377,33 @@ def fetch_url_or_gdrive(url: str, timeout: int = 15, follow_pdf: bool = True) ->
         "final_url": final_url,
         "title": html.unescape(parser.title).strip()[:140],
         "text": clean_text,
-        "discovered_pdfs": parser.pdf_links[:8],
-        "discovered_gdrive": parser.gdrive_links[:8],
+        "discovered_pdfs": parser.pdf_links[:12],
+        "discovered_gdrive": parser.gdrive_links[:12],
+        "discovered_iframes": parser.iframe_links[:8],
+        "discovered_download_pages": parser.download_page_links[:10],
     }
 
-    # Automatically follow & download the top embedded GDrive or PDF link if requested
+    # Automatically follow & extract MULTIPLE PDF/GDrive links on multi-link pages (not just index [0])
+    attached_pdfs = []
     if follow_pdf and (parser.gdrive_links or parser.pdf_links):
-        follow_target = parser.gdrive_links[0] if parser.gdrive_links else parser.pdf_links[0]
-        if follow_target != url:
-            sub = fetch_url_or_gdrive(follow_target, timeout=12, follow_pdf=False)
+        follow_candidates = []
+        for link in [*parser.gdrive_links, *parser.pdf_links]:
+            if link != url and link != final_url and link not in follow_candidates:
+                follow_candidates.append(link)
+        for follow_target in follow_candidates[:max(1, min(max_links, 5))]:
+            sub = fetch_url_or_gdrive(
+                follow_target,
+                timeout=12,
+                follow_pdf=False,
+                max_links=1,
+                depth=depth + 1,
+            )
             if sub.get("ok") and sub.get("kind") == "pdf":
-                result["attached_pdf"] = sub
+                attached_pdfs.append(sub)
+
+    if attached_pdfs:
+        result["attached_pdf"] = attached_pdfs[0]
+        result["attached_pdfs"] = attached_pdfs
 
     return result
 
@@ -407,13 +512,14 @@ def main():
     parser.add_argument("--action", required=True, choices=["fetch_url", "prob_math"])
     parser.add_argument("--url", default="")
     parser.add_argument("--follow-pdf", action="store_true", default=True)
+    parser.add_argument("--max-links", type=int, default=5)
     args = parser.parse_args()
 
     if args.action == "fetch_url":
         if not args.url:
             print(json.dumps({"ok": False, "error": "Missing --url"}))
             sys.exit(1)
-        out = fetch_url_or_gdrive(args.url, follow_pdf=args.follow_pdf)
+        out = fetch_url_or_gdrive(args.url, follow_pdf=args.follow_pdf, max_links=args.max_links)
         print(json.dumps(out, ensure_ascii=False))
     elif args.action == "prob_math":
         raw_stdin = sys.stdin.read() or "{}"

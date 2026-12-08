@@ -98,17 +98,15 @@ export function RetryCard({
                 {codeLabel(notice.code)}
               </span>
               <span className="text-[13px] font-bold text-rose-800">
-                {notice.max} koshish, phir bhi ruk gaya
+                {notice.max > 0 ? `${notice.max} koshish, phir bhi ruk gaya` : "Request ruk gaya"}
               </span>
             </div>
             <p className="mt-0.5 text-[12.5px] leading-snug text-rose-700">
               {notice.reason
                 ? notice.reason
-                : <>
-                  {notice.max} koshish ke baad bhi ruk gaya. Neeche Try Again
-                  dabayein ya thori dair baad bhejein.
-                </>
-            }
+                : notice.max > 0
+                  ? `${notice.max} koshish ke baad bhi ruk gaya. Neeche Try Again dabayein ya thori dair baad bhejein.`
+                  : "Neeche Try Again dabayein ya thori dair baad bhejein."}
             </p>
           </div>
           {onDismiss && (

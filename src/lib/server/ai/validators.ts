@@ -232,13 +232,20 @@ export function extractGroundingDetails(
   // Also absorb URL Context retrieved URLs if present
   for (const um of urlContextMetadataList) {
     if (!um || typeof um !== "object") continue;
-    const rows = Array.isArray(um.urlMetadata)
-      ? (um.urlMetadata as Array<{ retrievedUrl?: string; urlRetrievalStatus?: string }>)
+    const rawRows = um.urlMetadata ?? um.url_metadata;
+    const rows = Array.isArray(rawRows)
+      ? (rawRows as Array<{
+          retrievedUrl?: string;
+          retrieved_url?: string;
+          urlRetrievalStatus?: string;
+          url_retrieval_status?: string;
+        }>)
       : [];
     for (const row of rows) {
-      const url = String(row?.retrievedUrl || "").trim();
+      const url = String(row?.retrievedUrl || row?.retrieved_url || "").trim();
       if (!url) continue;
-      if (row.urlRetrievalStatus && /ERROR|FAIL/i.test(row.urlRetrievalStatus)) continue;
+      const status = String(row.urlRetrievalStatus || row.url_retrieval_status || "");
+      if (status && /ERROR|FAIL/i.test(status)) continue;
       const normKey = url.toLowerCase();
       if (urlSeen.has(normKey)) continue;
       urlSeen.add(normKey);
@@ -515,6 +522,7 @@ export function buildResearchToolEvents(params: {
   groundingUsed: boolean;
   grounding: GroundingSummary;
   groundingDegradedReason?: string;
+  minSourcesRequired?: number;
   queryLabel: string;
   codeExec?: CodeExecutionSummary | null;
   probabilityMath?: ProbabilityMathSummary | null;
@@ -537,12 +545,11 @@ export function buildResearchToolEvents(params: {
   }
 
   if (params.groundingUsed) {
-    const searchesRun = Math.max(
-      params.grounding.queries.length,
-      params.grounding.citations.length > 0 ? 1 : 0
-    );
+    const searchesRun = params.grounding.queries.length;
+    const minReq = params.minSourcesRequired ?? 1;
     const hasResults =
-      params.grounding.citations.length > 0 || params.grounding.queries.length > 0;
+      params.grounding.citations.length >= minReq &&
+      (params.grounding.queries.length > 0 || params.grounding.citations.length > 0);
     out.push({
       type: "research_ran",
       ok: hasResults && !params.groundingDegradedReason,
@@ -556,7 +563,7 @@ export function buildResearchToolEvents(params: {
         ? params.groundingDegradedReason
         : hasResults
         ? undefined
-        : "Using verified syllabus pattern",
+        : `Only ${params.grounding.citations.length} verified source(s) across ${searchesRun} search(es) (at least ${minReq} required)`,
     } as ComposeToolEvent);
 
     if (params.grounding.citations.length > 0) {

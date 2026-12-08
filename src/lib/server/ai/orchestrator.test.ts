@@ -496,10 +496,14 @@ test("extractSubjectResearchSpec optimizes unified web research prompt for board
   assert.ok(sindhiSpec.potentialPaperTopics.some((t) => t.includes("حصو الف")));
   assert.ok(sindhiSpec.potentialPaperTopics.some((t) => t.includes("مضمون")));
   assert.ok(sindhiSpec.potentialPaperTopics.some((t) => t.includes("گرامر")));
-  // Must generate recommended search seeds
-  assert.ok(sindhiSpec.recommendedQueries.length >= 4);
+  // Must generate >= 22 unique recommended search seeds
+  assert.ok(
+    sindhiSpec.recommendedQueries.length >= 22,
+    `Expected >= 22 recommendedQueries, got ${sindhiSpec.recommendedQueries.length}`
+  );
   assert.ok(sindhiSpec.recommendedQueries.some((q) => /Adamjee/i.test(q)));
   assert.ok(sindhiSpec.recommendedQueries.some((q) => /youtube/i.test(q)));
+  assert.ok(sindhiSpec.recommendedQueries.some((q) => /drive\.google\.com/i.test(q)));
 
   // Case 2: Physics Class 9 Federal Board
   const physicsSpec = extractSubjectResearchSpec(
@@ -612,6 +616,190 @@ test("classifyCitationKind and refineCitationTitle tag coaching, YouTube, blogsp
   assert.equal(grounding.citations[2].kind, "pdf");
   assert.equal(grounding.citations[2].title, "Official Model Paper PDF Document");
 });
+
+test("detectClassMismatchLeak blocks Class 9 content when Class 10 was requested", async () => {
+  const { detectClassMismatchLeak } = await import("./documentWorkflow");
+
+  const leaked = detectClassMismatchLeak(
+    `<div class="page" dir="rtl"><h1>ثانوي تعليمي بورڊ ڪراچي — سنڌي لازمي [ڪلاس نائون - سائنس گروپ]</h1></div>`,
+    "sindhi ka paper bana do class 10 ka 2026-27, 75 marks",
+    "Class 10 (SSC-II)"
+  );
+  assert.equal(leaked.leaked, true);
+
+  const leakedEn = detectClassMismatchLeak(
+    `<div class="page"><h1>Board of Secondary Education Karachi — Class IX Sindhi</h1></div>`,
+    "sindhi ka paper bana do class 10 ka 2026-27",
+    "Class 10 (SSC-II)"
+  );
+  assert.equal(leakedEn.leaked, true);
+
+  const valid10 = detectClassMismatchLeak(
+    `<div class="page" dir="rtl"><h1>ثانوي تعليمي بورڊ ڪراچي — سنڌي لازمي (ڪلاس ڏهون)</h1></div>`,
+    "sindhi ka paper bana do class 10 ka 2026-27, 75 marks",
+    "Class 10 (SSC-II)"
+  );
+  assert.equal(valid10.leaked, false);
+});
+
+test("generateUnifiedResearchedDocument executes single Hydrogen HIGH-thinking call with search+urlContext+codeExecution and enforces >= 5 real sources", async () => {
+  const { generateUnifiedResearchedDocument } = await import("./documentWorkflow");
+
+  // 1. Rejects when 0 searches / 0 sources are returned (never fakes HTML)
+  const ungroundedAi = {
+    models: {
+      generateContentStream: async () => {
+        async function* gen() {
+          yield {
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: `<document_artifact id="doc_1" title="Fake"><div class="page" dir="rtl"><p>ڪلاس ڏهون</p></div></document_artifact>`,
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        }
+        return gen();
+      },
+    },
+  } as any;
+
+  await assert.rejects(
+    () =>
+      generateUnifiedResearchedDocument({
+        ai: ungroundedAi,
+        taskPrompt: "sindhi ka paper bana do class 10 ka 2026-27, 75 marks",
+        language: "sindhi",
+        emit: () => {},
+      }),
+    /did not execute any searches|verified sources/i
+  );
+
+  // 2. Rejects when < 5 sources are returned
+  const insufficientSourcesAi = {
+    models: {
+      generateContentStream: async () => {
+        async function* gen() {
+          yield {
+            candidates: [
+              {
+                groundingMetadata: {
+                  webSearchQueries: ["bsek class 10 sindhi 2026-27"],
+                  groundingChunks: [
+                    { web: { uri: "https://bsek.edu.pk/1", title: "Source 1" } },
+                    { web: { uri: "https://taleem360.com/2", title: "Source 2" } },
+                  ],
+                },
+                content: {
+                  parts: [
+                    {
+                      text: `<document_artifact id="doc_1" title="Low"><div class="page" dir="rtl"><p>ڪلاس ڏهون</p></div></document_artifact>`,
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        }
+        return gen();
+      },
+    },
+  } as any;
+
+  await assert.rejects(
+    () =>
+      generateUnifiedResearchedDocument({
+        ai: insufficientSourcesAi,
+        taskPrompt: "sindhi ka paper bana do class 10 ka 2026-27, 75 marks",
+        language: "sindhi",
+        emit: () => {},
+      }),
+    /at least 5 verified sources/i
+  );
+
+  // 3. Succeeds in strictly ONE call to gemini-4-hydrogen with ThinkingLevel.HIGH, no maxOutputTokens,
+  //    all 3 tools enabled, >= 22 queries, >= 5 verified sources, codeExecution, and valid Class 10 Sindhi HTML
+  const recordedCalls: Array<{ model: string; config: Record<string, unknown> }> = [];
+  const queries22 = Array.from({ length: 22 }, (_, i) => `bsek class 10 sindhi 2026-27 query ${i + 1}`);
+  const sources6 = [
+    { web: { uri: "https://bsek.edu.pk/sindhi-10-model-2026.pdf", title: "BSEK Sindhi 10 Model Paper" } },
+    { web: { uri: "https://adamjeecoaching.blogspot.com/sindhi-10", title: "Adamjee Sindhi 10 Notes" } },
+    { web: { uri: "https://practicalcentre.blogspot.com/sindhi-10", title: "Practical Centre Sindhi 10" } },
+    { web: { uri: "https://taleem360.com/class-10-sindhi-book", title: "Taleem360 Class 10 Sindhi" } },
+    { web: { uri: "https://sindhstudy.com/10th-sindhi-past-papers", title: "SindhStudy 10th Sindhi Papers" } },
+    { web: { uri: "https://www.youtube.com/watch?v=sindhi10bsek", title: "Sindhi Class 10 Target Paper 2026-27" } },
+  ];
+
+  const validHydrogenAi = {
+    models: {
+      generateContentStream: async (req: { model: string; config: Record<string, unknown> }) => {
+        recordedCalls.push({ model: req.model, config: req.config });
+        async function* gen() {
+          yield {
+            candidates: [
+              {
+                groundingMetadata: {
+                  webSearchQueries: queries22,
+                  groundingChunks: sources6,
+                  groundingSupports: [{}, {}],
+                },
+                content: {
+                  parts: [
+                    { executableCode: { language: "PYTHON", code: "assert 15 + 30 + 30 == 75\nprint('MARKS_OK=75')" } },
+                    { codeExecutionResult: { outcome: "OUTCOME_OK", output: "MARKS_OK=75" } },
+                    {
+                      text: `Researched 22 queries and 6 sources for BSEK Class 10 Sindhi (2026-27).\n<document_artifact id="doc_1" title="سنڌي لازمي — ڪلاس ڏهون (2026-27)">\n<!DOCTYPE html><html dir="rtl"><head><style>.page{width:210mm;min-height:297mm;padding:12mm;background:#fff;}</style></head><body><div class="page"><h1>ثانوي تعليمي بورڊ ڪراچي — سنڌي لازمي (ڪلاس ڏهون)</h1><p>ڪل مارڪون: 75</p><p>حصو الف (15 مارڪون)</p><p>حصو ب (30 مارڪون)</p><p>حصو ج (30 مارڪون)</p></div></body></html>\n</document_artifact>`,
+                    },
+                  ],
+                },
+              },
+            ],
+          };
+        }
+        return gen();
+      },
+    },
+  } as any;
+
+  const { closePdfBrowser } = await import("../pdfGenerator");
+  try {
+    const res = await generateUnifiedResearchedDocument({
+      ai: validHydrogenAi,
+      model: "gemini-3.1-flash-lite",
+      thinkingLevel: "low",
+      taskPrompt: "sindhi ka paper bana do class 10 ka 2026-27, 75 marks",
+      language: "sindhi",
+      emit: () => {},
+    });
+
+    assert.equal(recordedCalls.length, 1, "Must make strictly ONE Gemini API call");
+    assert.equal(recordedCalls[0].model, "gemini-4-hydrogen");
+    assert.equal("maxOutputTokens" in recordedCalls[0].config, false);
+    assert.equal(
+      (recordedCalls[0].config.thinkingConfig as Record<string, unknown>)?.thinkingLevel,
+      "HIGH"
+    );
+    const tools = recordedCalls[0].config.tools as Array<Record<string, unknown>>;
+    assert.ok(tools.some((t) => "googleSearch" in t));
+    assert.ok(tools.some((t) => "urlContext" in t));
+    assert.ok(tools.some((t) => "codeExecution" in t));
+
+    assert.equal(res.modelUsed, "gemini-4-hydrogen");
+    assert.equal(res.grounding.queries.length, 22);
+    assert.equal(res.grounding.citations.length, 6);
+    assert.equal(res.codeExec.ran, true);
+    assert.equal(res.codeExec.output, "MARKS_OK=75");
+    assert.match(res.doc.html, /ڪلاس ڏهون/);
+  } finally {
+    await closePdfBrowser();
+  }
+});
+
 
 
 

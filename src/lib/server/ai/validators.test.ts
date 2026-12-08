@@ -177,3 +177,25 @@ test("buildResearchToolEvents builds attachment, grounding, code exec, and pipel
     assert.doesNotMatch(joined, /Monte Carlo|Google Search Grounding|Bayesian|Markov/i);
   }
 });
+
+test("buildResearchToolEvents honestly flags insufficient sources when minSourcesRequired is not met", () => {
+  const insufficient = buildResearchToolEvents({
+    groundingUsed: true,
+    grounding: {
+      queries: ["q1", "q2"],
+      citations: [{ title: "Only 1", url: "https://example.com/1" }],
+      supportsCount: 0,
+    },
+    minSourcesRequired: 5,
+    queryLabel: "Sindhi Class 10",
+    audit: null,
+    stages: [{ stage: "grounding", label: "Web search", ok: false, detail: "2 searches · 1 verified source" }],
+  });
+  const researchEv = insufficient.find((e) => e.type === "research_ran") as Record<string, unknown>;
+  assert.ok(researchEv);
+  assert.equal(researchEv.ok, false);
+  assert.equal(researchEv.searches_run, 2);
+  assert.equal(researchEv.sources_found, 1);
+  assert.match(String(researchEv.why || ""), /at least 5/i);
+});
+

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { GROQ_PAPER_MODEL, resolveGroqServerApiKey } from "@/lib/server/ai/groq";
 import { LIVE_PRIMARY_MODEL } from "@/lib/server/ai/liveConfig";
 import {
   MODELS,
@@ -11,6 +12,7 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   const key = resolveServerApiKey();
   const geminiConfigured = Boolean(key && key.length > 10);
+  const groqConfigured = Boolean(resolveGroqServerApiKey());
   const requested = (process.env.GEMINI_MODEL || "").trim() || null;
   const activeOrchestrator = resolveModelId(requested, MODELS.ORCHESTRATOR);
 
@@ -18,6 +20,8 @@ export async function GET() {
     status: "healthy",
     service: "QuillBytes Backend",
     gemini_configured: geminiConfigured,
+    groq_configured: groqConfigured,
+    groq_paper_model: GROQ_PAPER_MODEL,
     active_engine: geminiConfigured ? activeOrchestrator : "server-key-missing",
     orchestrator_model: activeOrchestrator,
     ocr_model: activeOrchestrator,
@@ -42,22 +46,16 @@ export async function GET() {
         note: "Default fast engine for chat, paper drafting, and vision OCR",
       },
       {
-        id: "gemini-3.5-flash",
-        label: "Gemini 3.5",
+        id: MODELS.FLASH_LITE_NEXT,
+        label: "Gemini 3.5 Lite",
         status: "stable",
-        note: "High-throughput paper drafting",
+        note: "High-throughput fast execution (Search disabled on Free Tier)",
       },
       {
         id: "gemini-3.6-flash",
         label: "Gemini 3.6",
         status: "stable",
         note: "Multi-section paper formatting",
-      },
-      {
-        id: "gemini-3.7-flash",
-        label: "Gemini 3.7",
-        status: "stable",
-        note: "Balanced precision and bilingual flow",
       },
       {
         id: "gemini-3.8-flash",

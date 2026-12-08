@@ -27,6 +27,12 @@ import {
   summarizeDocumentOutline,
 } from "./documentWorkflow";
 import { matchCanonicalBoardScheme } from "./boardSchemes";
+import {
+  generateGroqResearchedDocument,
+  GROQ_PAPER_MODEL,
+  isGroqPaperModel,
+  resolveGroqServerApiKey,
+} from "./groq";
 import { runDeepResearchWorkflow, runSearchGroundingWorkflow } from "./groundingWorkflow";
 import {
   buildSmartConfig,
@@ -34,6 +40,7 @@ import {
   generateWithModelFallback,
   getAiClient,
   parseDataUrl,
+  resolveServerApiKey,
   selectSmartModel,
 } from "./models";
 import {
@@ -55,6 +62,7 @@ export interface TurnRequestInput {
   paperModel?: string;
   thinkingLevel?: string;
   apiKey?: string | null;
+  groqApiKey?: string | null;
   template?: string;
   templateBaseHtml?: string;
   memoryIndex?: Array<Record<string, unknown>>;
@@ -410,6 +418,7 @@ export async function runOrchestratedTurnWorkflow(
     paperModel,
     thinkingLevel,
     apiKey,
+    groqApiKey,
     template,
     templateBaseHtml,
     memoryIndex,
@@ -417,7 +426,20 @@ export async function runOrchestratedTurnWorkflow(
     emit,
   } = params;
 
-  const { ai } = getAiClient(apiKey);
+  const resolvedGeminiKey = resolveServerApiKey(apiKey);
+  const resolvedGroqKey = resolveGroqServerApiKey(groqApiKey);
+  let cachedAi: ReturnType<typeof getAiClient>["ai"] | null = null;
+  const getGeminiAi = () => {
+    if (!cachedAi) {
+      if (!resolvedGeminiKey && resolvedGroqKey) {
+        throw new Error(
+          "No Gemini API key available for chat or OCR. Groq GPT-OSS 120B is strictly for paper generation — add a Gemini key in Settings → AI Key for chat/OCR, or ask to create a paper directly."
+        );
+      }
+      cachedAi = getAiClient(apiKey).ai;
+    }
+    return cachedAi;
+  };
   const existingDoc = isDocumentArtifact(session.document) ? session.document : null;
   const priorMessagesCount = session.messages.length;
 
@@ -671,8 +693,9 @@ export async function runOrchestratedTurnWorkflow(
       `TEACHER REQUEST WITH ATTACHMENTS: ${text || "Read the attached page(s)/PDF carefully and build or update a clean printable A4 digital document matching it."}\n` +
       (regenerate ? "\n(Retry requested: create a cleaner, improved alternative version.)\n" : "");
 
+    const ocrAi = getGeminiAi();
     const result = await authorOrEditDocumentWorkflow({
-      ai,
+      ai: ocrAi,
       smartSelection: ocrChoice,
       thinkingLevel,
       parts: [{ text: promptText }, ...attachmentParts],
@@ -821,19 +844,40 @@ export async function runOrchestratedTurnWorkflow(
     { functionDeclarations: ORCHESTRATOR_TOOLS },
   ];
 
+  const wantsGroqPaper =
+    !isOcrTurn &&
+    (isGroqPaperModel(paperModel) ||
+      ((!paperModel || paperModel === "auto") && !resolvedGeminiKey && Boolean(resolvedGroqKey)));
+
   const isDirectCreation =
     !existingDoc &&
     !majorCheck.missing &&
-    /\b(make|create|write|prepare|generate|draft|research|exam|paper|test|quiz|worksheet|scheme|syllabus|article|essay|passage|comprehension|summary|banao|banayen|likho|notes|parcha|percha|sawal)\b|مضمون|پيپر|نوٽس|پرچہ|سبق/i.test(
+    /\b(make|create|write|prepare|generate|draft|research|exam|paper|test|quiz|worksheet|scheme|syllabus|article|essay|passage|comprehension|summary|bana(?:\s*do|\s*dein|\s*dijiye)?|banao|banayen|tayyar|likho|notes|parcha|percha|sawal)\b|مضمون|پيپر|نوٽس|پرچہ|سبق/i.test(
       text
     );
+
+  const isDirectGroqRevision =
+    Boolean(existingDoc) &&
+    wantsGroqPaper &&
+    !resolvedGeminiKey &&
+    Boolean(text) &&
+    !/^\s*(explain|what\s+is|why|how|hi|hello|salam|assalam)\b/i.test(text);
 
   if (isDirectCreation) {
     requestedDocAction = {
       kind: "compose",
       brief: text,
     };
+  } else if (isDirectGroqRevision) {
+    requestedDocAction = {
+      kind: "rewrite",
+      brief: text,
+      editMode: "full_rewrite",
+      needsWebSearch: capSignals.needsSearch,
+      needsCodeVerification: capSignals.needsCode,
+    };
   } else {
+    const orchAi = getGeminiAi();
     for (let step = 0; step < 3; step++) {
       const orchConfig = buildSmartConfig(smartOrch, {
         systemInstruction: ORCHESTRATOR_SYSTEM_PROMPT,
@@ -841,11 +885,11 @@ export async function runOrchestratedTurnWorkflow(
       });
 
       const resp = await generateWithModelFallback(
-        ai,
+        orchAi,
         smartOrch.model,
       {
         contents,
-        config: orchConfig as Parameters<typeof ai.models.generateContent>[0]["config"],
+        config: orchConfig as Parameters<typeof orchAi.models.generateContent>[0]["config"],
       },
       smartOrch.fallbackChain,
       {
@@ -1021,7 +1065,7 @@ export async function runOrchestratedTurnWorkflow(
           status: "running",
           detail: `Searching web: "${q.slice(0, 60)}"`,
         });
-        const sr = await runSearchGroundingWorkflow(ai, {
+        const sr = await runSearchGroundingWorkflow(orchAi, {
           query: q,
           urls: capSignals.urls,
           contextHint: digest || undefined,
@@ -1088,7 +1132,7 @@ export async function runOrchestratedTurnWorkflow(
           detail: `Python downloading/reading: ${targetUrl.slice(0, 60)}`,
         });
         const srUrl = await fetchUrlOrGdrivePdf(targetUrl, {
-          ai,
+          ai: orchAi,
           focusPrompt: focus,
           followPdf: true,
           thinkingLevel,
@@ -1221,53 +1265,76 @@ export async function runOrchestratedTurnWorkflow(
     requestedDocAction?.kind === "compose" ||
     (!existingDoc &&
       !dynamicClarifyPayload &&
-      /\b(make|create|write|prepare|generate|draft|exam|paper|test|quiz|worksheet|scheme|syllabus|banao|banayen|likho)\b/i.test(
+      /\b(make|create|write|prepare|generate|draft|research|exam|paper|test|quiz|worksheet|scheme|syllabus|article|essay|passage|comprehension|summary|bana(?:\s*do|\s*dein|\s*dijiye)?|banao|banayen|tayyar|likho|notes|parcha|percha|sawal)\b|مضمون|پيپر|نوٽس|پرچہ|سبق/i.test(
         text
       ));
 
-  const fullCreationBrief = [
-    requestedDocAction?.brief,
-    combinedTeacherContext,
-    groundedBriefContext,
-  ]
+  const primaryBrief = (requestedDocAction?.brief || text || "").trim();
+  const extraTeacherContext =
+    combinedTeacherContext && combinedTeacherContext !== primaryBrief ? combinedTeacherContext : "";
+  const fullCreationBrief = [primaryBrief, extraTeacherContext, groundedBriefContext]
     .filter(Boolean)
     .join("\n\n")
     .slice(0, 6000);
 
   // =========================================================================
-  // CREATION PIPELINE: RESEARCH FIRST (10+ SOURCES + PDF/GDRIVE + PROBABILITY)
-  //                    -> TEXT SCHEME FIRST -> A4 HTML OUTPUT
+  // CREATION PIPELINE: GROQ GPT-OSS 120B (BYOK) OR GEMINI 4 HYDROGEN
   // =========================================================================
   if (isCreationTask) {
     emit({
       type: "skill",
       skill: "research_data",
       status: "running",
-      detail: "Researching syllabus, YouTube, and drafting document in one pass...",
+      detail: wantsGroqPaper
+        ? `Running Groq ${GROQ_PAPER_MODEL} web search, code check & A4 layout...`
+        : "Running Gemini 4 Hydrogen web research (22+ searches), code verification & A4 layout...",
     });
 
-    const canonicalScheme = matchCanonicalBoardScheme(fullCreationBrief);
+    const canonicalScheme = matchCanonicalBoardScheme(primaryBrief || fullCreationBrief);
 
-    const unifiedResult = await generateUnifiedResearchedDocument({
-      ai,
-      model: paperModel,
-      thinkingLevel,
-      taskPrompt: fullCreationBrief,
-      combinedTeacherContext,
-      canonicalScheme,
-      language:
-        canonicalScheme?.language ||
-        requestedDocAction?.language ||
-        session.language,
-      existingDoc: null,
-      templateId: resolvedTemplateId,
-      templateBaseHtml: resolvedTemplateHtml,
-      templateName: resolvedTemplate?.name,
-      regenerate,
-      emit,
-    });
+    const unifiedResult = wantsGroqPaper
+      ? await generateGroqResearchedDocument({
+          apiKey: resolvedGroqKey,
+          thinkingLevel,
+          taskPrompt: primaryBrief || fullCreationBrief,
+          combinedTeacherContext: [extraTeacherContext, groundedBriefContext]
+            .filter(Boolean)
+            .join("\n\n"),
+          canonicalScheme,
+          language:
+            canonicalScheme?.language ||
+            requestedDocAction?.language ||
+            session.language,
+          existingDoc: null,
+          templateId: resolvedTemplateId,
+          templateBaseHtml: resolvedTemplateHtml,
+          templateName: resolvedTemplate?.name,
+          regenerate,
+          emit,
+        })
+      : await generateUnifiedResearchedDocument({
+          ai: getGeminiAi(),
+          model: paperModel,
+          thinkingLevel,
+          taskPrompt: primaryBrief || fullCreationBrief,
+          combinedTeacherContext: [extraTeacherContext, groundedBriefContext]
+            .filter(Boolean)
+            .join("\n\n"),
+          canonicalScheme,
+          language:
+            canonicalScheme?.language ||
+            requestedDocAction?.language ||
+            session.language,
+          existingDoc: null,
+          templateId: resolvedTemplateId,
+          templateBaseHtml: resolvedTemplateHtml,
+          templateName: resolvedTemplate?.name,
+          regenerate,
+          emit,
+        });
 
-    groundingUsed = unifiedResult.grounding.citations.length > 0;
+    groundingUsed =
+      unifiedResult.grounding.citations.length > 0 || unifiedResult.grounding.queries.length > 0;
     aggregatedGrounding = unifiedResult.grounding;
     if (unifiedResult.codeExec.ran) {
       aggregatedCodeExec = unifiedResult.codeExec;
@@ -1297,9 +1364,45 @@ export async function runOrchestratedTurnWorkflow(
       origin: "author",
     };
 
+    const minSourcesRequired = wantsGroqPaper ? 1 : 5;
+    const researchStageOk = wantsGroqPaper
+      ? unifiedResult.grounding.queries.length > 0 || unifiedResult.grounding.citations.length > 0
+      : unifiedResult.grounding.citations.length >= 5 &&
+        (unifiedResult.grounding.queries.length > 0 || unifiedResult.grounding.citations.length > 0);
+    const creationStages: PipelineStageInput[] = [
+      {
+        stage: "grounding",
+        label: wantsGroqPaper ? "Groq browser search & sources" : "Web search & syllabus research",
+        ok: researchStageOk || wantsGroqPaper,
+        detail: `${unifiedResult.grounding.queries.length} searches · ${unifiedResult.grounding.citations.length} verified sources`,
+        ms: unifiedResult.elapsedMs,
+      },
+      ...(unifiedResult.codeExec.ran
+        ? [
+            {
+              stage: "code_execution",
+              label: "Python verification",
+              ok: unifiedResult.codeExec.ok,
+              detail: unifiedResult.codeExec.output
+                ? unifiedResult.codeExec.output.slice(0, 120)
+                : `${unifiedResult.codeExec.blocksCount} script(s) executed`,
+              ms: unifiedResult.elapsedMs,
+            },
+          ]
+        : []),
+      {
+        stage: "author",
+        label: "Printable A4 layout ready",
+        ok: unifiedResult.audit.ok,
+        detail: `${unifiedResult.audit.pages} ${unifiedResult.audit.pages === 1 ? "page" : "pages"} · ${unifiedResult.modelUsed}`,
+        ms: unifiedResult.elapsedMs,
+      },
+    ];
+
     const researchEvents = buildResearchToolEvents({
-      groundingUsed: true,
+      groundingUsed,
       grounding: aggregatedGrounding,
+      minSourcesRequired,
       queryLabel: text || unifiedResult.doc.title,
       codeExec: aggregatedCodeExec,
       audit: unifiedResult.audit,
@@ -1307,22 +1410,7 @@ export async function runOrchestratedTurnWorkflow(
         attachDocsCount > 0 || attachPdfsCount > 0
           ? { docs: attachDocsCount, pdfs: attachPdfsCount, chars: attachCharsCount }
           : undefined,
-      stages: [
-        {
-          stage: "grounding",
-          label: "Web search & syllabus research",
-          ok: true,
-          detail: `${unifiedResult.grounding.citations.length} sources reviewed`,
-          ms: unifiedResult.elapsedMs,
-        },
-        {
-          stage: "author",
-          label: "Printable A4 layout ready",
-          ok: true,
-          detail: `${unifiedResult.audit.pages} pages`,
-          ms: unifiedResult.elapsedMs,
-        },
-      ],
+      stages: creationStages,
     });
 
     const allEvents = [...emittedEvents, docEvent, ...researchEvents];
@@ -1345,6 +1433,106 @@ export async function runOrchestratedTurnWorkflow(
 
   // Single-request HTML Rewrite branch (web search runs inline inside the same request)
   if (requestedDocAction && requestedDocAction.kind === "rewrite" && existingDoc) {
+    if (wantsGroqPaper) {
+      emit({
+        type: "skill",
+        skill: "edit_document",
+        status: "running",
+        detail: `Updating paper via Groq ${GROQ_PAPER_MODEL}...`,
+      });
+      const canonicalScheme = matchCanonicalBoardScheme(requestedDocAction.brief || text);
+      const rewritten = await generateGroqResearchedDocument({
+        apiKey: resolvedGroqKey,
+        thinkingLevel,
+        taskPrompt: requestedDocAction.brief || text,
+        combinedTeacherContext: groundedBriefContext,
+        canonicalScheme,
+        language:
+          requestedDocAction.language ||
+          existingDoc.language ||
+          session.language,
+        existingDoc,
+        templateId: resolvedTemplateId,
+        templateBaseHtml: resolvedTemplateHtml,
+        templateName: resolvedTemplate?.name,
+        regenerate: Boolean(regenerate),
+        emit,
+      });
+      groundingUsed =
+        rewritten.grounding.citations.length > 0 || rewritten.grounding.queries.length > 0;
+      aggregatedGrounding = rewritten.grounding;
+      if (rewritten.codeExec.ran) {
+        aggregatedCodeExec = rewritten.codeExec;
+      }
+      session.document = rewritten.doc;
+      session.paper = null;
+      if (rewritten.doc.title && (session.title === "New paper" || session.title === "Nayi chat")) {
+        session.title = rewritten.doc.title.slice(0, 120);
+      }
+
+      stages.push({
+        stage: "edit",
+        label: "Updated printable paper",
+        ok: true,
+        detail: `${rewritten.audit.pages} ${rewritten.audit.pages === 1 ? "page" : "pages"} · v${rewritten.doc.current} · ${rewritten.modelUsed}`,
+        ms: rewritten.elapsedMs,
+      });
+      stages.push({
+        stage: "audit",
+        label: "Page & marks check",
+        ok: rewritten.audit.ok,
+        detail: rewritten.audit.detail,
+      });
+
+      const docEvent: ComposeToolEvent = {
+        type: "document_edited",
+        doc_id: rewritten.doc.doc_id,
+        version: rewritten.doc.current,
+        title: rewritten.doc.title,
+        pages: rewritten.audit.pages,
+        origin: "author",
+      };
+      const researchEvents = buildResearchToolEvents({
+        groundingUsed,
+        grounding: aggregatedGrounding,
+        minSourcesRequired: 1,
+        queryLabel: text || rewritten.doc.title,
+        codeExec: aggregatedCodeExec,
+        audit: rewritten.audit,
+        attachments:
+          attachDocsCount > 0 || attachPdfsCount > 0
+            ? { docs: attachDocsCount, pdfs: attachPdfsCount, chars: attachCharsCount }
+            : undefined,
+        stages,
+      });
+      const allEvents = [...emittedEvents, docEvent, ...researchEvents];
+
+      emit({
+        type: "skill",
+        skill: "edit_document",
+        status: "done",
+        summary: `${rewritten.audit.pages} A4 ${rewritten.audit.pages === 1 ? "page" : "pages"} · v${rewritten.doc.current}`,
+        ms: rewritten.elapsedMs,
+      });
+      emit({ type: "paper", paper: null, document: rewritten.doc });
+      emit({ type: "token", text: rewritten.fullText, reset: true });
+
+      session.messages.push({
+        role: "assistant",
+        text: rewritten.fullText,
+        meta: {
+          ...(suggestCamera ? { suggest_camera: true } : {}),
+          tool_events: allEvents,
+          function_calling: true,
+          function_calls: Math.max(1, toolCallCount),
+        },
+      });
+      learnFromTurn(session.institution_id, text, rewritten.doc, resolvedTemplateId);
+      session.updated_at = nowIso();
+      return session;
+    }
+
+    const rewriteAi = getGeminiAi();
     const inlineSearch = Boolean(
       (requestedDocAction.needsWebSearch || capSignals.needsSearch) && !groundedBriefContext
     );
@@ -1381,7 +1569,7 @@ export async function runOrchestratedTurnWorkflow(
       `Output the complete printable A4 HTML inside <document_artifact id="${existingDoc.doc_id}" title="${requestedDocAction.title || existingDoc.title}">...</document_artifact> plus one short confirming sentence.`;
 
     const authored = await authorOrEditDocumentWorkflow({
-      ai,
+      ai: rewriteAi,
       smartSelection: authorChoice,
       thinkingLevel,
       parts: [{ text: authorPrompt }, ...attachmentParts],

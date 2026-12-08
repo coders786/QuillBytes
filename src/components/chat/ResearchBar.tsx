@@ -286,6 +286,9 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
     return null;
   const runsOk = runs.every((r) => r.ok);
   const pipelineOk = pipeline.every((s) => s.ok);
+  const researchOk = research.length > 0 && research.every((r) => r.ok) && research.some((r) => r.sources_found > 0);
+  const totalResearchSearches = research.reduce((a, r) => a + (r.searches_run || r.queries.length || 0), 0);
+  const totalResearchSources = research.reduce((a, r) => a + r.sources_found, 0);
 
   return (
     <div className="mt-2 animate-fade-up">
@@ -318,19 +321,21 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
             className={`inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1 rounded-full text-[12px] font-semibold border transition-all duration-150 active:scale-[0.98] cursor-pointer ${
               open === "research"
                 ? "bg-zinc-900 text-white border-zinc-900 shadow-xs"
-                : research.some((r) => r.sources_found > 0)
+                : researchOk
                   ? "bg-emerald-50/80 text-emerald-900 border-emerald-200 hover:bg-emerald-100/70"
-                  : "bg-white text-zinc-800 border-zinc-200 hover:bg-zinc-50"
+                  : "bg-amber-50/80 text-amber-900 border-amber-200 hover:bg-amber-100/70"
             }`}
             title="Web search aur syllabus details dekhein"
           >
             <Search className="w-3.5 h-3.5 shrink-0" />
             Web Search ·{" "}
-            {research.some((r) => r.sources_found > 0)
-              ? `${research.reduce((a, r) => a + r.sources_found, 0)} sources`
-              : "syllabus check"}
-            <span className={research.some((r) => r.sources_found > 0) ? "text-emerald-600" : "text-zinc-600"}>
-              ✓
+            {researchOk
+              ? `${totalResearchSearches > 0 ? `${totalResearchSearches} searches · ` : ""}${totalResearchSources} sources`
+              : totalResearchSources > 0
+                ? `${totalResearchSources} sources (low)`
+                : "No live sources"}
+            <span className={researchOk ? "text-emerald-600" : "text-amber-600"}>
+              {researchOk ? "✓" : "!"}
             </span>
             <ChevronDown
               className={`w-3 h-3 shrink-0 transition-transform ${open === "research" ? "rotate-180" : ""}`}
@@ -505,50 +510,58 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
       )}
 
       {open === "research" && (
-        <div className="mt-1.5 max-h-56 overflow-y-auto rounded-xl border border-zinc-200 bg-zinc-50 divide-y divide-zinc-200 animate-fade-up">
-          {research.map((r, ri) => (
-            <div key={ri} className="px-3 py-2">
-              <div className="flex items-start gap-2">
-                <Search
-                  className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
-                    r.sources_found > 0 ? "text-emerald-600" : "text-zinc-500"
-                  }`}
-                />
-                <span className="min-w-0">
-                  <span className="block text-[12px] font-semibold text-zinc-800">
-                    {r.label}
-                    <span
-                      className={`ml-1.5 text-[11px] font-semibold ${
-                        r.sources_found > 0 ? "text-emerald-700" : "text-zinc-600"
-                      }`}
-                    >
-                      {r.sources_found > 0 ? `${r.sources_found} found` : "Syllabus ready"}
+        <div className="mt-1.5 max-h-64 overflow-y-auto rounded-xl border border-zinc-200 bg-zinc-50 divide-y divide-zinc-200 animate-fade-up">
+          {research.map((r, ri) => {
+            const isVerified = r.ok && r.sources_found > 0;
+            const searchCount = r.searches_run || r.queries.length;
+            return (
+              <div key={ri} className="px-3 py-2">
+                <div className="flex items-start gap-2">
+                  <Search
+                    className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
+                      isVerified ? "text-emerald-600" : "text-amber-600"
+                    }`}
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-[12px] font-semibold text-zinc-800">
+                      {r.label}
+                      <span
+                        className={`ml-1.5 text-[11px] font-semibold ${
+                          isVerified ? "text-emerald-700" : "text-amber-700"
+                        }`}
+                      >
+                        {isVerified
+                          ? `${searchCount > 0 ? `${searchCount} searches · ` : ""}${r.sources_found} found`
+                          : r.sources_found > 0
+                            ? `${r.sources_found} found (insufficient)`
+                            : "No live sources"}
+                      </span>
                     </span>
-                  </span>
-                  <span className="block text-[11px] text-zinc-500">
-                    {r.sources_found > 0
-                      ? `Searched educational sites, YouTube explainers, coaching notes, and past paper portals (${r.sources_found} links collected).`
-                      : "Checked curriculum standards and official syllabus pattern."}
-                  </span>
-                  {r.queries.length > 0 && (
-                    <span className="flex flex-wrap gap-1 mt-1.5">
-                      {r.queries.slice(0, 3).map((q, qi) => (
-                        <span
-                          key={qi}
-                          className="inline-block max-w-full truncate rounded-md bg-white border border-zinc-200 px-2 py-0.5 text-[10.5px] text-zinc-600"
-                        >
-                          {q}
-                        </span>
-                      ))}
+                    <span className="block text-[11px] text-zinc-500">
+                      {isVerified
+                        ? `Executed ${searchCount} search query(s) across educational sites, YouTube explainers, coaching notes, and past paper portals (${r.sources_found} links verified).`
+                        : "Live web search did not return enough verified sources."}
                     </span>
-                  )}
-                  {r.why && (
-                    <span className="block mt-1 text-[10.5px] text-zinc-500">{r.why}</span>
-                  )}
-                </span>
+                    {r.queries.length > 0 && (
+                      <span className="flex flex-wrap gap-1 mt-1.5">
+                        {r.queries.slice(0, 30).map((q, qi) => (
+                          <span
+                            key={qi}
+                            className="inline-block max-w-full truncate rounded-md bg-white border border-zinc-200 px-2 py-0.5 text-[10.5px] text-zinc-600"
+                          >
+                            {q}
+                          </span>
+                        ))}
+                      </span>
+                    )}
+                    {r.why && (
+                      <span className="block mt-1 text-[10.5px] text-amber-700">{r.why}</span>
+                    )}
+                  </span>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 

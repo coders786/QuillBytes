@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import type { ComposeFilePayload } from "@/lib/api";
+import { extractGroqApiKeyFromRequest } from "@/lib/server/ai/groq";
 import { extractApiKeyFromRequest, extractStatusCode, formatAiError } from "@/lib/server/ai/models";
 import {
   runOrchestratedTurnWorkflow,
@@ -57,6 +58,7 @@ export async function POST(
       paperModel: body.paper_model,
       thinkingLevel: body.thinking_level,
       apiKey: extractApiKeyFromRequest(req),
+      groqApiKey: extractGroqApiKeyFromRequest(req),
       memoryIndex: body.memory_index,
       template: body.template,
       templateBaseHtml: body.template_base_html,

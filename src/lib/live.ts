@@ -27,6 +27,16 @@ import {
 } from "@/lib/api";
 import { getVoiceId } from "@/lib/geminiVoice";
 import {
+  ECHO_TAIL_GUARD_MS,
+  SPEAKING_DEBOUNCE_MS,
+  computeNextChunkStartSec,
+  createMicGateState,
+  decodePcm16Base64,
+  processMicGateFrame,
+  shouldBargeInFromInputTranscript,
+  type MicGateState,
+} from "@/lib/liveAudio";
+import {
   LIVE_PRIMARY_MODEL,
   buildLiveConnectConfig,
   buildLiveSystemInstruction,
@@ -210,14 +220,6 @@ function pcm16ToBase64(pcm: Int16Array): string {
   return btoa(bin);
 }
 
-function base64ToPcm16(b64: string): Int16Array {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  const usable = bytes.length - (bytes.length % 2);
-  return new Int16Array(bytes.buffer, 0, usable / 2);
-}
-
 function levelOf(analyser: AnalyserNode, buf: Uint8Array<ArrayBuffer>): number {
   analyser.getByteTimeDomainData(buf);
   let peak = 0;
@@ -285,8 +287,14 @@ export class QuillLiveEngine {
   private playCursor = 0;
   private playGen = 0;
   private bargeDropUntil = 0;
-  private noiseFloor = 0.015;
-  private bargeSpeechFrames = 0;
+  private echoGuardUntil = 0;
+  private chimeUntil = 0;
+  private playbackStartedAt = 0;
+  private gainMutedForStop = false;
+  private isSpeaking = false;
+  private turnAudioDone = false;
+  private speakingOffTimer = 0;
+  private micGate: MicGateState = createMicGateState();
   private muted = false;
   private stopped = true;
   private liveStart = 0;
@@ -427,7 +435,12 @@ export class QuillLiveEngine {
       const Ctor: typeof AudioContext =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new Ctor({ sampleRate: OUTPUT_RATE });
+      let ctx: AudioContext;
+      try {
+        ctx = new Ctor({ sampleRate: OUTPUT_RATE });
+      } catch {
+        ctx = new Ctor();
+      }
       this.outCtx = ctx;
       const gain = ctx.createGain();
       gain.gain.value = 1;
@@ -445,7 +458,7 @@ export class QuillLiveEngine {
         if (!this.playAnalyser || !this.playBuf) return;
         const lvl = levelOf(this.playAnalyser, this.playBuf);
         this.cb.onVoiceLevel(lvl);
-        if (this.playFreqBuf && this.cb.onAudioBands && this.playQueue.length > 0) {
+        if (this.playFreqBuf && this.cb.onAudioBands && (this.isSpeaking || this.playQueue.length > 0)) {
           this.cb.onAudioBands(bandsOf(this.playAnalyser, this.playFreqBuf, 20), true);
         }
         this.playRaf = requestAnimationFrame(tick);
@@ -466,12 +479,13 @@ export class QuillLiveEngine {
         return;
       }
       try {
+        this.chimeUntil = Math.max(this.chimeUntil, Date.now() + 450);
         const pcm = new Int16Array(OUTPUT_RATE / 4);
         for (let i = 0; i < pcm.length; i++) {
           const t = i / OUTPUT_RATE;
           const f = t < 0.125 ? 523.25 : 659.25;
           const env = Math.min(1, i / 800) * Math.min(1, (pcm.length - i) / 1600);
-          pcm[i] = Math.round(Math.sin(2 * Math.PI * f * t) * 32767 * 0.35 * env);
+          pcm[i] = Math.round(Math.sin(2 * Math.PI * f * t) * 32767 * 0.25 * env);
         }
         const buf = ctx.createBuffer(1, pcm.length, OUTPUT_RATE);
         const ch = buf.getChannelData(0);
@@ -480,15 +494,17 @@ export class QuillLiveEngine {
         src.buffer = buf;
         src.connect(this.playGain);
         const now = ctx.currentTime;
-        if (this.playCursor < now) this.playCursor = now;
-        src.start(this.playCursor);
-        this.playCursor += buf.duration;
-        this.playQueue.push(src);
-        src.onended = () => {
-          this.playQueue = this.playQueue.filter((s) => s !== src);
+        const startAt = Math.max(this.playCursor, now + 0.01);
+        src.start(startAt);
+        this.playCursor = startAt + buf.duration;
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
           resolve(true);
         };
-        window.setTimeout(() => resolve(true), 400);
+        src.onended = finish;
+        window.setTimeout(finish, 420);
       } catch {
         resolve(false);
       }
@@ -969,7 +985,9 @@ export class QuillLiveEngine {
         if (msg.type === "interrupted") {
           this.legHadContent = true;
           this.bargeDropUntil = 0;
+          this.turnAudioDone = true;
           this.stopPlayback(false);
+          this.cb.onInteractionStatus?.("IDLE");
           this.cb.onStatus("Listening…");
           return;
         }
@@ -977,8 +995,10 @@ export class QuillLiveEngine {
         if (msg.type === "turnComplete") {
           this.legHadContent = true;
           this.bargeDropUntil = 0;
+          this.turnAudioDone = true;
           this.settleTurn();
-          if (this.playQueue.length === 0) {
+          if (this.playQueue.length === 0 && !this.isSpeaking) {
+            this.cb.onInteractionStatus?.("IDLE");
             this.cb.onStatus("Listening…");
           }
           return;
@@ -1073,6 +1093,7 @@ export class QuillLiveEngine {
         includeThoughts: this.includeThoughts,
         smartArgue: this.smartArgue,
         systemContext: this.sessionContext,
+        fastVad: true,
       });
 
       const legOutcome = await new Promise<
@@ -1231,14 +1252,18 @@ export class QuillLiveEngine {
                   if (sc.interrupted) {
                     this.legHadContent = true;
                     this.bargeDropUntil = 0;
+                    this.turnAudioDone = true;
                     this.stopPlayback(false);
+                    this.cb.onInteractionStatus?.("IDLE");
                     this.cb.onStatus("Listening…");
                   }
                   if (sc.turnComplete) {
                     this.legHadContent = true;
                     this.bargeDropUntil = 0;
+                    this.turnAudioDone = true;
                     this.settleTurn();
-                    if (this.playQueue.length === 0) {
+                    if (this.playQueue.length === 0 && !this.isSpeaking) {
+                      this.cb.onInteractionStatus?.("IDLE");
                       this.cb.onStatus("Listening…");
                     }
                   }
@@ -1360,8 +1385,11 @@ export class QuillLiveEngine {
   private handleInputTranscript(rawText: string): void {
     const t = String(rawText || "").trim();
     if (!t) return;
-    // Immediate barge-in: halt playing speech smoothly without closing session or audio context
-    this.stopPlayback(true);
+    // Only halt active audio playback when speech actually overlaps outgoing playback;
+    // otherwise stray echo/noise transcripts must never drop upcoming response audio.
+    if (shouldBargeInFromInputTranscript(t, this.playQueue.length > 0 || this.isSpeaking)) {
+      this.stopPlayback(true);
+    }
     this.cb.onInterim("you", t);
     this.lastInput = `${this.lastInput} ${t}`.trim();
   }
@@ -1383,11 +1411,16 @@ export class QuillLiveEngine {
     const ist = status.toUpperCase();
     if (ist === "IN_PROGRESS") {
       this.bargeDropUntil = 0;
+      this.turnAudioDone = false;
       this.settleTurn();
-      this.cb.onStatus("Thinking…");
+      if (!this.isSpeaking) {
+        this.cb.onStatus("Thinking…");
+      }
       this.cb.onInteractionStatus?.("IN_PROGRESS");
     } else if (ist === "IDLE") {
-      this.cb.onStatus("Listening…");
+      if (this.playQueue.length === 0 && !this.isSpeaking) {
+        this.cb.onStatus("Listening…");
+      }
       this.cb.onInteractionStatus?.("IDLE");
     }
   }
@@ -1840,6 +1873,15 @@ export class QuillLiveEngine {
     }
   }
 
+  private isOutputAudible(nowMs = Date.now()): boolean {
+    return (
+      this.playQueue.length > 0 ||
+      this.isSpeaking ||
+      nowMs < this.echoGuardUntil ||
+      nowMs < this.chimeUntil
+    );
+  }
+
   private startMicWire(): void {
     if (this.micCtx) return;
     try {
@@ -1848,6 +1890,8 @@ export class QuillLiveEngine {
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       const ctx = new Ctor();
       this.micCtx = ctx;
+      if (ctx.state === "suspended") void ctx.resume();
+      this.micGate = createMicGateState();
       const src = ctx.createMediaStreamSource(this.micStream!);
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
@@ -1859,9 +1903,9 @@ export class QuillLiveEngine {
 
       const tick = () => {
         if (!this.micAnalyser || !this.micBuf) return;
-        const lvl = levelOf(this.micAnalyser, this.micBuf);
+        const lvl = this.isOutputAudible() ? 0 : levelOf(this.micAnalyser, this.micBuf);
         this.cb.onMicLevel(lvl);
-        if (this.micFreqBuf && this.cb.onAudioBands) {
+        if (this.micFreqBuf && this.cb.onAudioBands && !this.isOutputAudible()) {
           this.cb.onAudioBands(bandsOf(this.micAnalyser, this.micFreqBuf, 20), false);
         }
         this.meterRaf = requestAnimationFrame(tick);
@@ -1874,30 +1918,23 @@ export class QuillLiveEngine {
         if (this.muted) return;
         const input = ev.inputBuffer.getChannelData(0);
         const r16 = resampleTo16k(input, ctx.sampleRate);
-        this.pending.push(r16);
+        const nowMs = Date.now();
+        const decision = processMicGateFrame(this.micGate, r16, {
+          nowMs,
+          outputAudible: this.isOutputAudible(nowMs),
+          playbackStartedAtMs: this.playbackStartedAt,
+          chimeActive: nowMs < this.chimeUntil,
+        });
 
-        // Calibrated local speech-onset barge-in detector:
-        // Echo cancellation suppresses speaker playback in the mic feed, so sustained RMS speech onset
-        // while Quill is speaking cuts off model playback immediately without waiting for cloud round-trip.
-        let sumSq = 0;
-        for (let i = 0; i < r16.length; i++) {
-          sumSq += r16[i] * r16[i];
+        if (decision.triggerBargeIn) {
+          this.echoGuardUntil = 0;
+          this.stopPlayback(true);
+          this.cb.onStatus("Listening…");
         }
-        const rms = Math.sqrt(sumSq / Math.max(1, r16.length));
-        if (this.playQueue.length === 0) {
-          this.bargeSpeechFrames = 0;
-          this.noiseFloor = Math.min(0.08, Math.max(0.006, this.noiseFloor * 0.92 + rms * 0.08));
-        } else {
-          const threshold = Math.max(0.042, this.noiseFloor * 3.2);
-          if (rms > threshold) {
-            this.bargeSpeechFrames += 1;
-            if (this.bargeSpeechFrames >= 2) {
-              this.bargeSpeechFrames = 0;
-              this.stopPlayback(true);
-              this.cb.onStatus("Listening…");
-            }
-          } else {
-            this.bargeSpeechFrames = Math.max(0, this.bargeSpeechFrames - 1);
+
+        if (decision.sendFrames.length > 0) {
+          for (const frame of decision.sendFrames) {
+            this.pending.push(frame);
           }
         }
       };
@@ -1954,33 +1991,73 @@ export class QuillLiveEngine {
 
   private enqueueAudio(b64: string): void {
     try {
-      if (!this.outCtx || !this.playGain) {
-        const ctx = this.ensureOutputCtx();
-        if (!ctx || !this.playGain) return;
+      const ctx = this.ensureOutputCtx();
+      if (!ctx || !this.playGain) return;
+      if (ctx.state === "suspended") void ctx.resume();
+
+      const samples = decodePcm16Base64(b64);
+      if (!samples || !samples.length) return;
+
+      if (this.speakingOffTimer) {
+        window.clearTimeout(this.speakingOffTimer);
+        this.speakingOffTimer = 0;
       }
-      const pcm = base64ToPcm16(b64);
-      if (!pcm.length) return;
+
       const gen = this.playGen;
-      const now = this.outCtx!.currentTime;
-      if (this.playGain.gain.value < 0.9) {
-        this.playGain.gain.cancelScheduledValues(now);
-        this.playGain.gain.setTargetAtTime(1, now, 0.004);
+      const now = ctx.currentTime;
+      const hadQueued = this.playQueue.length > 0;
+      const startAt = computeNextChunkStartSec(this.playCursor, now, hadQueued);
+
+      if (!hadQueued) {
+        this.playbackStartedAt = Date.now();
       }
-      const buf = this.outCtx!.createBuffer(1, pcm.length, OUTPUT_RATE);
-      const ch = buf.getChannelData(0);
-      for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
-      const src = this.outCtx!.createBufferSource();
+      this.turnAudioDone = false;
+
+      if (this.gainMutedForStop) {
+        this.gainMutedForStop = false;
+        const restoreAt = Math.max(now, startAt - 0.008);
+        this.playGain.gain.cancelScheduledValues(now);
+        this.playGain.gain.setValueAtTime(0.0001, now);
+        this.playGain.gain.linearRampToValueAtTime(1, restoreAt + 0.008);
+      }
+
+      const buf = ctx.createBuffer(1, samples.length, OUTPUT_RATE);
+      buf.getChannelData(0).set(samples);
+      const src = ctx.createBufferSource();
       src.buffer = buf;
       src.connect(this.playGain);
-      if (this.playCursor < now) this.playCursor = now + 0.004;
-      src.start(this.playCursor);
-      this.playCursor += buf.duration;
+
+      src.start(startAt);
+      this.playCursor = startAt + buf.duration;
       this.playQueue.push(src);
-      this.cb.onSpeaking?.(true);
+
+      const remainingMs = Math.max(0, (this.playCursor - now) * 1000);
+      this.echoGuardUntil = Math.max(
+        this.echoGuardUntil,
+        Date.now() + remainingMs + ECHO_TAIL_GUARD_MS
+      );
+
+      if (!this.isSpeaking) {
+        this.isSpeaking = true;
+        this.cb.onSpeaking?.(true);
+      }
+
       src.onended = () => {
         if (gen !== this.playGen) return;
         this.playQueue = this.playQueue.filter((s) => s !== src);
-        if (this.playQueue.length === 0) this.cb.onSpeaking?.(false);
+        if (this.playQueue.length === 0) {
+          if (this.speakingOffTimer) window.clearTimeout(this.speakingOffTimer);
+          this.speakingOffTimer = window.setTimeout(() => {
+            this.speakingOffTimer = 0;
+            if (gen !== this.playGen || this.playQueue.length > 0) return;
+            this.isSpeaking = false;
+            this.cb.onSpeaking?.(false);
+            if (this.turnAudioDone && this.inFlightTools.size === 0) {
+              this.cb.onInteractionStatus?.("IDLE");
+              this.cb.onStatus("Listening…");
+            }
+          }, SPEAKING_DEBOUNCE_MS);
+        }
       };
     } catch {
       /* drop malformed audio chunk cleanly */
@@ -1989,16 +2066,27 @@ export class QuillLiveEngine {
 
   private stopPlayback(fromBargeIn = false): void {
     this.playGen += 1;
-    if (fromBargeIn) {
-      this.bargeDropUntil = Date.now() + 300;
+    if (this.speakingOffTimer) {
+      window.clearTimeout(this.speakingOffTimer);
+      this.speakingOffTimer = 0;
     }
     const oldQueue = this.playQueue;
+    const hadActive = oldQueue.length > 0 || this.isSpeaking;
     this.playQueue = [];
+    this.isSpeaking = false;
+
+    if (fromBargeIn && hadActive) {
+      this.bargeDropUntil = Date.now() + 320;
+      this.echoGuardUntil = 0;
+      this.cb.onInteractionStatus?.("IDLE");
+    }
+
     if (this.outCtx && this.playGain && oldQueue.length > 0) {
       const now = this.outCtx.currentTime;
+      this.gainMutedForStop = true;
       try {
         this.playGain.gain.cancelScheduledValues(now);
-        this.playGain.gain.setValueAtTime(this.playGain.gain.value, now);
+        this.playGain.gain.setValueAtTime(Math.max(0.0001, this.playGain.gain.value), now);
         this.playGain.gain.linearRampToValueAtTime(0.0001, now + 0.012);
       } catch {
         /* ignore gain automation errors */
@@ -2010,7 +2098,7 @@ export class QuillLiveEngine {
           /* already stopped */
         }
       }
-      this.playCursor = now + 0.016;
+      this.playCursor = now + 0.02;
     } else if (this.outCtx) {
       this.playCursor = this.outCtx.currentTime;
     }
@@ -2019,7 +2107,10 @@ export class QuillLiveEngine {
 
   setMuted(muted: boolean): void {
     this.muted = muted;
-    if (muted) this.pending = [];
+    if (muted) {
+      this.pending = [];
+      this.micGate = createMicGateState();
+    }
   }
 
   end(reason?: "user" | "cap"): void {

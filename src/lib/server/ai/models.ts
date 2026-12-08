@@ -19,9 +19,7 @@ export const ALLOWED_CHAT_MODELS = new Set<string>([
   MODELS.PRIMARY,
   MODELS.FAST_LITE,
   MODELS.FLASH_LITE_NEXT,
-  "gemini-3.5-flash",
   "gemini-3.6-flash",
-  "gemini-3.7-flash",
   "gemini-3.8-flash",
   MODELS.SEARCH_LITE,
 ]);
@@ -165,6 +163,16 @@ export function isThinkingSupportedModel(model: string): boolean {
   return m.startsWith("gemini-4-") || m.startsWith("gemini-3");
 }
 
+export function isGemini36PlusModel(model: string): boolean {
+  const m = String(model || "");
+  return m === "gemini-3.6-flash" || m === "gemini-3.8-flash" || isGemini4Model(m);
+}
+
+export function supportsMinimalThinking(model: string): boolean {
+  const m = String(model || "");
+  return !isGemini4Model(m) && m !== "gemini-3.8-flash";
+}
+
 export function normalizeThinkingPreference(requested?: string | null): ThinkingModeOption {
   const raw = (requested || process.env.GEMINI_THINKING_LEVEL || "auto").trim().toLowerCase();
   return (VALID_THINKING_MODES.has(raw) ? raw : "auto") as ThinkingModeOption;
@@ -175,10 +183,9 @@ export function resolveThinkingLevel(
   model: string = MODELS.PRIMARY
 ): ThinkingLevel {
   const raw = (requested || process.env.GEMINI_THINKING_LEVEL || "medium").trim().toLowerCase();
-  const isG4 = isGemini4Model(model);
 
   if (raw === "minimal") {
-    return isG4 ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL;
+    return supportsMinimalThinking(model) ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
   }
   if (raw === "low") return ThinkingLevel.LOW;
   if (raw === "high") return ThinkingLevel.HIGH;
@@ -326,11 +333,17 @@ export function selectSmartThinking(opts: {
     opts.stage === "vision" ||
     opts.stage === "vision_ocr";
 
-  if (override !== "auto") {
+  if (override !== "auto" && opts.stage !== "unified_author") {
+    // Never start Gemini 4 Hydrogen at XHIGH on the first call — enforce HIGH first
+    const cappedOverride =
+      opts.model === MODELS.PRIMARY && override === "xhigh" ? "high" : override;
     return {
-      thinkingLevel: resolveThinkingLevel(override, opts.model),
-      includeThoughts: override !== "minimal" && stageIncludesThoughts,
-      alias: `override:${override}`,
+      thinkingLevel: resolveThinkingLevel(cappedOverride, opts.model),
+      includeThoughts: cappedOverride !== "minimal" && stageIncludesThoughts,
+      alias:
+        opts.model === MODELS.PRIMARY && override === "xhigh"
+          ? "override:high(from-xhigh)"
+          : `override:${cappedOverride}`,
     };
   }
 
@@ -377,6 +390,9 @@ export function selectSmartThinking(opts: {
     case "vision_ocr":
       desired = opts.complexity === "complex" ? "high" : "medium";
       break;
+    case "unified_author":
+      desired = "high";
+      break;
     case "scheme_draft":
     case "author":
     default:
@@ -387,6 +403,15 @@ export function selectSmartThinking(opts: {
           ? "medium"
           : "low";
       break;
+  }
+
+  if (opts.stage === "unified_author") {
+    // Always use HIGH thinking first on Gemini 4 Hydrogen (never XHIGH first)
+    return {
+      thinkingLevel: ThinkingLevel.HIGH,
+      includeThoughts: true,
+      alias: "unified:high",
+    };
   }
 
   return {
@@ -455,7 +480,10 @@ export function selectSmartModel(opts: {
     opts.stage === "grounding" ||
     opts.stage === "topic_radar";
 
-  if (isSearchStage) {
+  if (opts.stage === "unified_author") {
+    model = MODELS.PRIMARY;
+    reason = "Gemini 4 Hydrogen single-call research & authoring";
+  } else if (isSearchStage) {
     // Verified: gemini-2.5-flash-lite on v1beta reliably provides Google Search & URL Context on free-tier keys
     model =
       hasExplicitChat && explicitChat === MODELS.SEARCH_LITE
@@ -492,15 +520,18 @@ export function selectSmartModel(opts: {
         : "Fast assistant";
   }
 
-  const fallbackChain = Array.from(
-    new Set(
-      isSearchStage
-        ? [MODELS.SEARCH_LITE, envDefaultModel, MODELS.FAST_LITE, MODELS.FLASH_LITE_NEXT, "gemini-3.6-flash", MODELS.PRIMARY]
-        : model === MODELS.PRIMARY
-        ? [MODELS.PRIMARY, envDefaultModel, MODELS.FAST_LITE, MODELS.FLASH_LITE_NEXT, "gemini-3.6-flash"]
-        : [model, envDefaultModel, MODELS.FAST_LITE, MODELS.FLASH_LITE_NEXT, "gemini-3.6-flash", MODELS.PRIMARY]
-    )
-  );
+  const fallbackChain =
+    opts.stage === "unified_author"
+      ? [MODELS.PRIMARY]
+      : Array.from(
+          new Set(
+            isSearchStage
+              ? [MODELS.SEARCH_LITE, MODELS.FAST_LITE, MODELS.PRIMARY]
+              : model === MODELS.PRIMARY
+              ? [MODELS.PRIMARY, envDefaultModel, MODELS.FAST_LITE]
+              : [model, envDefaultModel, MODELS.FAST_LITE, MODELS.PRIMARY]
+          )
+        ).slice(0, 3);
 
   const smartThinking = selectSmartThinking({
     stage: opts.stage,
@@ -527,8 +558,9 @@ export function selectSmartModel(opts: {
 }
 
 /**
- * Strips deprecated sampling parameters and maxOutputTokens for Gemini 4 models,
- * injects stage-calibrated sampling parameters for Flash-Lite when missing,
+ * Strips deprecated sampling parameters and maxOutputTokens for Gemini 3.6+/4 models,
+ * strips Google Search tools on gemini-3.5-flash-lite (unsupported on Free Tier),
+ * injects stage-calibrated sampling parameters for earlier Flash-Lite models when missing,
  * and normalizes thinkingConfig levels cleanly per target candidate model.
  */
 export function sanitizeConfigForModel(
@@ -541,7 +573,7 @@ export function sanitizeConfigForModel(
   }
 ): Record<string, unknown> | undefined {
   if (!config) return undefined;
-  const copy: Record<string, unknown> = { ...config };
+  let copy: Record<string, unknown> = { ...config };
 
   if (isGemini4Model(model)) {
     delete copy.temperature;
@@ -549,11 +581,25 @@ export function sanitizeConfigForModel(
     delete copy.topK;
     delete copy.candidateCount;
     delete copy.maxOutputTokens;
-  } else if (!isGemini4Model(model) && opts?.stage) {
+  } else if (isGemini36PlusModel(model)) {
+    delete copy.temperature;
+    delete copy.topP;
+    delete copy.topK;
+    delete copy.candidateCount;
+    if (opts?.stage) {
+      const { seed } = getStageLiteSampling(opts.stage);
+      if (seed !== undefined && copy.seed === undefined) copy.seed = seed;
+    }
+  } else if (opts?.stage) {
     const { liteSampling, seed } = getStageLiteSampling(opts.stage);
     if (copy.temperature === undefined) copy.temperature = liteSampling.temperature;
     if (copy.topP === undefined) copy.topP = liteSampling.topP;
     if (seed !== undefined && copy.seed === undefined) copy.seed = seed;
+  }
+
+  // Gemini 3.5 Flash-Lite does not include Google Search Grounding on the Free Tier
+  if (model === MODELS.FLASH_LITE_NEXT && hasSearchTools(copy)) {
+    copy = stripSearchTools(copy) || copy;
   }
 
   if (!isThinkingSupportedModel(model)) {
@@ -594,7 +640,7 @@ export function buildSmartConfig(
     };
   }
 
-  if (!isGemini4Model(selection.model)) {
+  if (!isGemini36PlusModel(selection.model)) {
     if (raw.temperature === undefined) raw.temperature = selection.liteSampling.temperature;
     if (raw.topP === undefined) raw.topP = selection.liteSampling.topP;
   }
@@ -676,15 +722,30 @@ export function parseDataUrl(
   return { mimeType, base64, buffer: Buffer.from(base64, "base64") };
 }
 
+export interface QuotaErrorDiagnostics {
+  model?: string;
+  quotaMetric?: string;
+  quotaId?: string;
+  quotaValue?: string;
+  limitZero: boolean;
+  isDaily: boolean;
+  isPerMinute: boolean;
+  isSearchQuota: boolean;
+  retryDelaySec?: number;
+  errorReason?: string;
+}
+
 function unwrapErrorPayload(err: unknown): {
   status?: number;
   statusText?: string;
   message: string;
+  details: Array<Record<string, unknown>>;
 } {
-  if (!err) return { message: "" };
+  if (!err) return { message: "", details: [] };
   let status: number | undefined;
   let statusText = "";
   let message = "";
+  const details: Array<Record<string, unknown>> = [];
 
   if (typeof err === "object") {
     const anyErr = err as {
@@ -693,17 +754,24 @@ function unwrapErrorPayload(err: unknown): {
       statusCode?: unknown;
       message?: unknown;
       error?: unknown;
+      details?: unknown;
     };
     if (typeof anyErr.status === "number") status = anyErr.status;
     else if (typeof anyErr.statusCode === "number") status = anyErr.statusCode;
     else if (typeof anyErr.code === "number") status = anyErr.code;
     if (typeof anyErr.status === "string") statusText = anyErr.status;
+    if (Array.isArray(anyErr.details)) {
+      for (const d of anyErr.details) {
+        if (d && typeof d === "object") details.push(d as Record<string, unknown>);
+      }
+    }
 
     if (anyErr.error && typeof anyErr.error === "object") {
       const inner = unwrapErrorPayload(anyErr.error);
       if (!status && inner.status) status = inner.status;
       if (!statusText && inner.statusText) statusText = inner.statusText;
       if (inner.message) message = inner.message;
+      if (inner.details.length) details.push(...inner.details);
     }
     if (!message && anyErr.message !== undefined) {
       message = String(anyErr.message);
@@ -718,10 +786,11 @@ function unwrapErrorPayload(err: unknown): {
     const candidate = trimmed.slice(jsonStart);
     try {
       const parsed = JSON.parse(candidate) as {
-        error?: { code?: unknown; status?: unknown; message?: unknown };
+        error?: { code?: unknown; status?: unknown; message?: unknown; details?: unknown };
         code?: unknown;
         status?: unknown;
         message?: unknown;
+        details?: unknown;
       };
       const inner = parsed.error ?? parsed;
       if (!status && typeof inner.code === "number") status = inner.code;
@@ -730,26 +799,225 @@ function unwrapErrorPayload(err: unknown): {
       if (typeof inner.message === "string" && inner.message.trim()) {
         message = inner.message.trim();
       }
+      if (Array.isArray(inner.details)) {
+        for (const d of inner.details) {
+          if (d && typeof d === "object") details.push(d as Record<string, unknown>);
+        }
+      }
     } catch {
       /* fall through to regex heuristics */
     }
   }
 
-  return { status, statusText, message: message || trimmed };
+  return { status, statusText, message: message || trimmed, details };
+}
+
+export function extractQuotaDetails(err: unknown): QuotaErrorDiagnostics {
+  const { message, details } = unwrapErrorPayload(err);
+  const rawBlob = `${message} ${JSON.stringify(details)}`;
+  const low = rawBlob.toLowerCase();
+
+  let model: string | undefined;
+  let quotaMetric: string | undefined;
+  let quotaId: string | undefined;
+  let quotaValue: string | undefined;
+  let retryDelaySec: number | undefined;
+  let errorReason: string | undefined;
+
+  for (const d of details) {
+    if (typeof d.reason === "string" && !errorReason) {
+      errorReason = d.reason;
+    }
+    if (typeof d.retryDelay === "string") {
+      const m = /(\d+(?:\.\d+)?)s/i.exec(d.retryDelay);
+      if (m) retryDelaySec = Math.ceil(Number(m[1]));
+    }
+    if (Array.isArray(d.violations)) {
+      for (const v of d.violations) {
+        if (!v || typeof v !== "object") continue;
+        const vr = v as Record<string, unknown>;
+        if (typeof vr.quotaMetric === "string" && !quotaMetric) quotaMetric = vr.quotaMetric;
+        if (typeof vr.quotaId === "string" && !quotaId) quotaId = vr.quotaId;
+        if (vr.quotaValue !== undefined && !quotaValue) quotaValue = String(vr.quotaValue);
+        const dims = vr.quotaDimensions as Record<string, unknown> | undefined;
+        if (dims && typeof dims.model === "string" && !model) model = dims.model;
+      }
+    }
+  }
+
+  if (!model) {
+    const modelMatch = /\bmodel:\s*([a-z0-9._-]+)\b/i.exec(rawBlob);
+    if (modelMatch) model = modelMatch[1];
+  }
+  if (!quotaMetric) {
+    const metricMatch = /Quota exceeded for metric:\s*([^\s,]+)/i.exec(rawBlob);
+    if (metricMatch) quotaMetric = metricMatch[1];
+  }
+  if (!quotaValue) {
+    const limMatch = /\blimit:\s*(\d+)\b/i.exec(rawBlob);
+    if (limMatch) quotaValue = limMatch[1];
+  }
+  if (retryDelaySec === undefined) {
+    const delayMatch =
+      /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i.exec(rawBlob) ||
+      /retry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*(?:s|sec|seconds)\b/i.exec(rawBlob);
+    if (delayMatch) retryDelaySec = Math.ceil(Number(delayMatch[1]));
+  }
+
+  const quotaMeta = `${quotaId || ""} ${quotaMetric || ""}`.toLowerCase();
+  const explicitlyPerMinute = /perminute|per_minute|rpm|tpm|rate_limit_exceeded|too_many_requests|per-minute/i.test(
+    `${quotaMeta} ${low}`
+  );
+  const limitZero =
+    quotaValue === "0" ||
+    /\blimit:\s*0\b/i.test(rawBlob) ||
+    (low.includes("free_tier") && low.includes("limit: 0"));
+  const isDaily =
+    !explicitlyPerMinute &&
+    (/perday|per_day|daily|rpd|quota_exceeded|requests per day/i.test(`${quotaMeta} ${low}`));
+  const isSearchQuota =
+    /search|grounding/i.test(`${quotaId || ""} ${quotaMetric || ""} ${low}`);
+  const isPerMinute = !limitZero && !isDaily && explicitlyPerMinute;
+
+  return {
+    model,
+    quotaMetric,
+    quotaId,
+    quotaValue,
+    limitZero,
+    isDaily,
+    isPerMinute,
+    isSearchQuota,
+    retryDelaySec,
+    errorReason,
+  };
+}
+
+export function isHardQuotaExhausted(err: unknown): boolean {
+  const status = extractStatusCode(err);
+  if (status !== 429) return false;
+  const q = extractQuotaDetails(err);
+  return q.limitZero || q.isDaily;
 }
 
 export function extractStatusCode(err: unknown): number | undefined {
   const { status, message } = unwrapErrorPayload(err);
   if (typeof status === "number" && status >= 100 && status <= 599) return status;
-  const m = /\b(400|401|403|404|408|413|429|500|502|503|504)\b/.exec(message);
-  return m ? Number(m[1]) : undefined;
+  const prefixMatch = /^\s*(400|401|402|403|404|408|413|429|500|502|503|504)\b/.exec(message);
+  if (prefixMatch) return Number(prefixMatch[1]);
+  const labeledMatch =
+    /(?:status|code|http|returned|error)[^\d]{0,14}\b(400|401|402|403|404|408|413|429|500|502|503|504)\b/i.exec(
+      message
+    );
+  if (labeledMatch) return Number(labeledMatch[1]);
+  const parensMatch = /\(\s*(400|401|402|403|404|408|413|429|500|502|503|504)\s*\)/.exec(message);
+  return parensMatch ? Number(parensMatch[1]) : undefined;
 }
 
-export function formatAiError(err: unknown): string {
+export function extractRetryAfterMs(err: unknown): number | undefined {
+  const q = extractQuotaDetails(err);
+  if (q.retryDelaySec && Number.isFinite(q.retryDelaySec) && q.retryDelaySec > 0) {
+    return Math.ceil(q.retryDelaySec * 1000);
+  }
+  const { message } = unwrapErrorPayload(err);
+  const rawObj = err && typeof err === "object" ? JSON.stringify(err) : "";
+  const haystack = `${message} ${rawObj}`;
+  const delayMatch =
+    /"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/i.exec(haystack) ||
+    /retry\s+(?:in|after)\s+(\d+(?:\.\d+)?)\s*(?:s|sec|seconds)\b/i.exec(haystack);
+  if (delayMatch) {
+    const secs = Number(delayMatch[1]);
+    if (Number.isFinite(secs) && secs > 0) {
+      return Math.ceil(secs * 1000);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Incrementing 5+ second retry wait schedule:
+ * Retry 1 -> 6s, Retry 2 -> 11s, Retry 3 -> 16s (or longer if Google's retryDelay asks for more, capped at 60s).
+ */
+export function computeIncrementingRetryDelayMs(retryNumber: number, err?: unknown): number {
+  const baseMs = 6000 + Math.max(0, retryNumber - 1) * 5000;
+  const hintedMs = err ? extractRetryAfterMs(err) : undefined;
+  if (hintedMs && hintedMs > baseMs) {
+    return Math.min(60_000, hintedMs + 1000);
+  }
+  return baseMs;
+}
+
+export function isRetryableAiError(err: unknown): boolean {
   const unwrapped = unwrapErrorPayload(err);
   const status = extractStatusCode(err);
   const combined = `${unwrapped.statusText} ${unwrapped.message}`.trim();
   const low = combined.toLowerCase();
+
+  if (
+    status === 400 ||
+    status === 401 ||
+    status === 402 ||
+    status === 403 ||
+    status === 404 ||
+    status === 413
+  ) {
+    return false;
+  }
+  if (
+    low.includes("reported as leaked") ||
+    low.includes("api_key_invalid") ||
+    low.includes("permission_denied") ||
+    low.includes("unauthenticated") ||
+    low.includes("no gemini api key")
+  ) {
+    return false;
+  }
+  // Never blindly retry hard 429s (limit: 0 free-tier block or daily RPD exhaustion) — retrying 3x wastes 33s and worsens project quota
+  if (status === 429 || /resource_exhausted|quota/i.test(low)) {
+    const q = extractQuotaDetails(err);
+    if (q.limitZero || q.isDaily) {
+      return false;
+    }
+    return true;
+  }
+  if (
+    status === 408 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  ) {
+    return true;
+  }
+  return /rate.?limit|too many requests|unavailable|high demand|overloaded|timed.?out|timeout|deadline_exceeded|failed to fetch|fetch failed|econnreset|socket|temporarily/i.test(
+    combined
+  );
+}
+
+export function formatAiError(err: unknown): string {
+  if (
+    err &&
+    typeof err === "object" &&
+    (err as { provider?: unknown }).provider === "groq"
+  ) {
+    const formatted = (err as { formattedMessage?: unknown }).formattedMessage;
+    if (typeof formatted === "string" && formatted.trim()) {
+      return formatted;
+    }
+    if (err instanceof Error && err.message.trim()) {
+      return err.message;
+    }
+  }
+  const unwrapped = unwrapErrorPayload(err);
+  const status = extractStatusCode(err);
+  const combined = `${unwrapped.statusText} ${unwrapped.message}`.trim();
+  const low = combined.toLowerCase();
+  const cleanDetail = unwrapped.message
+    .replace(/^\{[\s\S]*\}$/, "")
+    .replace(/\[(?:ClientError|ServerError|APIError|GoogleAPIError)[\s\S]*$/i, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 180);
 
   if (low.includes("gemini_api_key is missing") || low.includes("no gemini api key")) {
     return "No Gemini API key is configured yet. Add your Gemini API key in Settings to continue.";
@@ -766,13 +1034,35 @@ export function formatAiError(err: unknown): string {
     status === 403 ||
     /permission_denied|api_key_invalid|unauthenticated|forbidden/i.test(combined)
   ) {
-    return "Server Gemini API key was rejected (401/403). Please verify the server secret key.";
+    return cleanDetail
+      ? `Server Gemini API key was rejected (${status || 403}): ${cleanDetail}`
+      : "Server Gemini API key was rejected (401/403). Please verify the server secret key.";
   }
-  if (status === 429 || /resource_exhausted|quota|rate.?limit/i.test(combined)) {
-    return "Gemini quota limit reached (429). Please wait a moment and try again.";
+  if (
+    status === 429 ||
+    ((status === undefined || status >= 500) &&
+      /resource_exhausted|quota\s*exceeded|rate.?limit|too many requests/i.test(combined))
+  ) {
+    const q = extractQuotaDetails(err);
+    const modelTag = q.model ? ` [${q.model}]` : "";
+    if (q.limitZero) {
+      if (q.isSearchQuota) {
+        return `Gemini Free Tier blocked Google Search grounding${modelTag} (429, limit: 0). Switch to a billed project key or use Gemini 2.5 Flash-Lite for free web search.`;
+      }
+      return `Gemini API project quota is 0 for${modelTag || " this model"} (429, limit: 0). Waiting won't reset a limit: 0 restriction — check AI Studio billing/project tier or switch models.`;
+    }
+    if (q.isDaily) {
+      return `Daily Gemini quota exhausted${modelTag} (429${q.quotaId ? ` · ${q.quotaId}` : ""}). Daily RPD resets at midnight Pacific Time (PT), not 12h local.`;
+    }
+    const waitNote = q.retryDelaySec ? ` Retry after ~${q.retryDelaySec}s.` : "";
+    return cleanDetail && !/^gemini quota limit reached/i.test(cleanDetail)
+      ? `Gemini rate/quota limit (429)${modelTag}: ${cleanDetail}${waitNote}`
+      : `Gemini rate/quota limit reached (429)${modelTag}.${waitNote || " Please wait a moment and try again."}`;
   }
   if (status === 503 || /unavailable|high demand|overloaded|spikes in demand/i.test(combined)) {
-    return "The AI model is experiencing temporary high demand right now. Please try again in a few moments.";
+    return cleanDetail
+      ? `Gemini model is experiencing temporary high demand (503): ${cleanDetail}`
+      : "The AI model is experiencing temporary high demand right now. Please try again in a few moments.";
   }
   if (status === 408 || status === 504 || /timeout|timed.?out|deadline_exceeded/i.test(combined)) {
     return "The AI request took longer than expected and timed out. Please try again.";
@@ -781,24 +1071,25 @@ export function formatAiError(err: unknown): string {
     return "The AI service had a temporary hiccup. Please try your request again.";
   }
   if (status === 404 || /not_found/i.test(combined)) {
-    return "Requested Gemini model was unavailable (404). Please try again.";
+    return cleanDetail
+      ? `Requested Gemini model was unavailable (404): ${cleanDetail}`
+      : "Requested Gemini model was unavailable (404). Please try again.";
   }
   if (status === 400 || /failed_precondition|invalid_argument/i.test(combined)) {
     if (low.includes("location")) {
       return "This AI feature is not available in the current server region.";
     }
-    return "The request format could not be processed by the AI model. Please rephrase slightly and try again.";
+    return cleanDetail
+      ? `The request format could not be processed by the AI model (400): ${cleanDetail}`
+      : "The request format could not be processed by the AI model. Please rephrase slightly and try again.";
   }
   if (/failed to fetch|fetch failed|network|econnreset|socket/i.test(low)) {
     return "Network connection to the AI service dropped. Please check your connection and try again.";
   }
 
-  // Strip any leftover raw JSON wrapper before surfacing
-  const cleaned = unwrapped.message
-    .replace(/^\{[\s\S]*\}$/, "")
-    .replace(/\[(?:ClientError|ServerError|APIError|GoogleAPIError)[\s\S]*$/i, "")
-    .trim();
-  return cleaned ? cleaned.slice(0, 220) : "The AI service could not complete this request right now. Please try again.";
+  return cleanDetail
+    ? cleanDetail.slice(0, 220)
+    : "The AI service could not complete this request right now. Please try again.";
 }
 
 export async function withTimeout<T>(
@@ -856,6 +1147,15 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export type RetryNoticeCallback = (info: {
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  status?: number;
+  model: string;
+  reason: string;
+}) => void;
+
 export async function generateWithModelFallback(
   ai: GoogleGenAI,
   preferredModel: string,
@@ -864,6 +1164,9 @@ export async function generateWithModelFallback(
   opts: {
     timeoutMs?: number;
     allowToolStripOn400?: boolean;
+    maxRetries?: number;
+    sleepFn?: (ms: number) => Promise<void>;
+    onRetry?: RetryNoticeCallback;
     stage?: TaskStage;
     complexity?: TurnComplexity;
     requestedThinkingLevel?: string | null;
@@ -875,7 +1178,10 @@ export async function generateWithModelFallback(
   if (candidates.length === 0) candidates.push(MODELS.PRIMARY, MODELS.FAST_LITE);
 
   const timeoutMs = opts.timeoutMs ?? 95000;
+  const maxRetriesOnLastCandidate = Math.max(0, opts.maxRetries ?? 3);
+  const sleepFn = opts.sleepFn ?? sleep;
   let lastErr: unknown;
+  let retriesExecuted = 0;
 
   for (let idx = 0; idx < candidates.length; idx++) {
     const model = candidates[idx];
@@ -890,7 +1196,8 @@ export async function generateWithModelFallback(
       }
     );
 
-    for (let attempt = 0; attempt < 3; attempt++) {
+    const maxAttemptsHere = hasNextCandidate ? 1 : 1 + maxRetriesOnLastCandidate;
+    for (let attempt = 0; attempt < maxAttemptsHere; attempt++) {
       try {
         return await withTimeout(
           ai.models.generateContent({
@@ -908,23 +1215,7 @@ export async function generateWithModelFallback(
         const status = extractStatusCode(err);
         const msg = err instanceof Error ? err.message : String(err);
 
-        // On 429 quota/rate limits, try candidate models first with search, then strip search on exhausted quota
-        if (status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(msg)) {
-          if (hasNextCandidate) {
-            break;
-          }
-          if (hasSearchTools(configForAttempt)) {
-            configForAttempt = stripSearchTools(configForAttempt);
-            continue;
-          }
-          if (attempt === 0) {
-            await sleep(650);
-            continue;
-          }
-          break;
-        }
-
-        // If 400 on mediaResolution or hybrid built-in tools, strip gracefully and retry
+        // If 400 on mediaResolution or hybrid built-in tools, strip gracefully and retry once
         if (status === 400 && attempt === 0 && configForAttempt) {
           if (configForAttempt.mediaResolution) {
             const cleaned = { ...configForAttempt };
@@ -938,33 +1229,56 @@ export async function generateWithModelFallback(
           }
         }
 
-        // One short retry on transient 503 demand spikes before falling back to next model
-        if (status === 503 && attempt === 0) {
-          await sleep(600);
+        // Move cleanly to next candidate on 429 if fallback candidates remain (single attempt per candidate)
+        if ((status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(msg)) && hasNextCandidate) {
+          break;
+        }
+
+        const retryable = isRetryableAiError(err);
+        if (!hasNextCandidate && retryable && retriesExecuted < maxRetriesOnLastCandidate) {
+          retriesExecuted++;
+          const delayMs = computeIncrementingRetryDelayMs(retriesExecuted, err);
+          opts.onRetry?.({
+            attempt: retriesExecuted,
+            maxRetries: maxRetriesOnLastCandidate,
+            delayMs,
+            status,
+            model,
+            reason: formatAiError(err),
+          });
+          await sleepFn(delayMs);
           continue;
         }
 
         if (
-          status === 404 ||
-          status === 400 ||
-          status === 503 ||
-          /timed out|not found|unsupported|not available|unknown model|unavailable/i.test(
-            msg
-          )
+          hasNextCandidate &&
+          (status === 404 ||
+            status === 400 ||
+            status === 503 ||
+            /timed out|not found|unsupported|not available|unknown model|unavailable/i.test(
+              msg
+            ))
         ) {
           break;
+        }
+        if (err && typeof err === "object") {
+          (err as { retriesAttempted?: number }).retriesAttempted = retriesExecuted;
         }
         throw err;
       }
     }
   }
+  if (lastErr && typeof lastErr === "object") {
+    (lastErr as { retriesAttempted?: number }).retriesAttempted = retriesExecuted;
+  }
   throw lastErr;
 }
 
 /**
- * Opens and consumes a streaming Gemini response with automatic model fallback
- * (e.g. Gemini 4 Hydrogen -> Gemini 3.1 Flash-Lite) and idle-resetting timeouts,
- * dynamically adapting parameters & thinking levels per candidate model.
+ * Opens and consumes a streaming Gemini response.
+ * - When `strictSingleCall: true`: sticks strictly to `preferredModel` with ZERO silent model
+ *   switching and ZERO tool stripping, while performing up to 3 incrementing 5+ second retries
+ *   (6s -> 11s -> 16s) on transient 429/503/network errors.
  */
 export async function streamWithModelFallback(
   ai: GoogleGenAI,
@@ -977,27 +1291,37 @@ export async function streamWithModelFallback(
     idleMs?: number;
     maxMs?: number;
     allowToolStripOn400?: boolean;
+    strictSingleCall?: boolean;
+    maxRetries?: number;
+    sleepFn?: (ms: number) => Promise<void>;
+    onRetry?: RetryNoticeCallback;
     stage?: TaskStage;
     complexity?: TurnComplexity;
     requestedThinkingLevel?: string | null;
     label?: string;
     onRetryReset?: () => void;
   } = {}
-): Promise<{ modelUsed: string }> {
-  const candidates = Array.from(
-    new Set(fallbackChain.filter((m) => ALLOWED_CHAT_MODELS.has(m) || m === preferredModel))
-  );
+): Promise<{ modelUsed: string; retriesExecuted: number }> {
+  const candidates = opts.strictSingleCall
+    ? [preferredModel]
+    : Array.from(
+        new Set(fallbackChain.filter((m) => ALLOWED_CHAT_MODELS.has(m) || m === preferredModel))
+      );
   if (candidates.length === 0) candidates.push(MODELS.PRIMARY, MODELS.FAST_LITE);
 
   const connectTimeoutMs = opts.connectTimeoutMs ?? 30000;
   const idleMs = opts.idleMs ?? 45000;
   const maxMs = opts.maxMs ?? 150000;
+  const maxRetries = Math.max(0, opts.maxRetries ?? 3);
+  const sleepFn = opts.sleepFn ?? sleep;
   const label = opts.label || "generateContentStream";
   const explicitThinking = normalizeThinkingPreference(opts.requestedThinkingLevel);
   let lastErr: unknown;
+  let retriesExecuted = 0;
 
   for (let idx = 0; idx < candidates.length; idx++) {
     const model = candidates[idx];
+    const hasNextCandidate = idx < candidates.length - 1;
     let configForAttempt = sanitizeConfigForModel(
       model,
       params.config as Record<string, unknown> | undefined,
@@ -1017,7 +1341,8 @@ export async function streamWithModelFallback(
       configForAttempt = { ...(configForAttempt || {}), thinkingConfig: tc };
     }
 
-    for (let attempt = 0; attempt < 2; attempt++) {
+    const maxAttemptsHere = hasNextCandidate ? 1 : 1 + maxRetries;
+    for (let attempt = 0; attempt < maxAttemptsHere; attempt++) {
       let emittedAnyChunk = false;
       try {
         const stream = await withTimeout(
@@ -1040,7 +1365,7 @@ export async function streamWithModelFallback(
           },
           { idleMs, maxMs, label: `${label}(${model})` }
         );
-        return { modelUsed: model };
+        return { modelUsed: model, retriesExecuted };
       } catch (err) {
         lastErr = err;
         const status = extractStatusCode(err);
@@ -1050,22 +1375,7 @@ export async function streamWithModelFallback(
           opts.onRetryReset?.();
         }
 
-        if (status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(msg)) {
-          if (idx < candidates.length - 1) {
-            break;
-          }
-          if (hasSearchTools(configForAttempt)) {
-            configForAttempt = stripSearchTools(configForAttempt);
-            continue;
-          }
-          if (attempt === 0) {
-            await sleep(650);
-            continue;
-          }
-          break;
-        }
-
-        if (status === 400 && attempt === 0 && configForAttempt) {
+        if (!opts.strictSingleCall && status === 400 && attempt === 0 && configForAttempt) {
           if (configForAttempt.mediaResolution) {
             const cleaned = { ...configForAttempt };
             delete cleaned.mediaResolution;
@@ -1078,24 +1388,45 @@ export async function streamWithModelFallback(
           }
         }
 
-        if (status === 503 && attempt === 0) {
-          await sleep(450);
+        if (!opts.strictSingleCall && (status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(msg)) && hasNextCandidate) {
+          break;
+        }
+
+        const retryable = isRetryableAiError(err);
+        if ((!hasNextCandidate || opts.strictSingleCall) && retryable && retriesExecuted < maxRetries) {
+          retriesExecuted++;
+          const delayMs = computeIncrementingRetryDelayMs(retriesExecuted, err);
+          opts.onRetry?.({
+            attempt: retriesExecuted,
+            maxRetries,
+            delayMs,
+            status,
+            model,
+            reason: formatAiError(err),
+          });
+          await sleepFn(delayMs);
           continue;
         }
 
         if (
-          status === 404 ||
-          status === 400 ||
-          status === 503 ||
-          /timed out|not found|unsupported|not available|unknown model|unavailable/i.test(
-            msg
-          )
+          !opts.strictSingleCall &&
+          (status === 404 ||
+            status === 400 ||
+            status === 503 ||
+            /timed out|not found|unsupported|not available|unknown model|unavailable/i.test(msg))
         ) {
           break;
+        }
+
+        if (err && typeof err === "object") {
+          (err as { retriesAttempted?: number }).retriesAttempted = retriesExecuted;
         }
         throw err;
       }
     }
+  }
+  if (lastErr && typeof lastErr === "object") {
+    (lastErr as { retriesAttempted?: number }).retriesAttempted = retriesExecuted;
   }
   throw lastErr;
 }

@@ -38,10 +38,12 @@ import {
   PAPER_MODELS,
   THINKING_LEVELS,
   getByokKey,
+  getGroqByokKey,
   getProfile,
   onboardingLabel,
   saveProfile,
   setByokKey,
+  setGroqByokKey,
   updateTeacherMemory,
   type TeacherMemoryProfile,
   type TeacherProfile,
@@ -198,6 +200,11 @@ export default function SettingsModal({
   const [showKeyText, setShowKeyText] = useState(false);
   const [keyTesting, setKeyTesting] = useState(false);
   const [keyTestResult, setKeyTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [groqInput, setGroqInput] = useState("");
+  const [groqSavedKey, setGroqSavedKey] = useState("");
+  const [showGroqText, setShowGroqText] = useState(false);
+  const [groqTesting, setGroqTesting] = useState(false);
+  const [groqTestResult, setGroqTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const paneScrollRef = useRef<HTMLDivElement | null>(null);
 
   const handleSaveByokKey = () => {
@@ -222,7 +229,15 @@ export default function SettingsModal({
     setKeyTesting(true);
     setKeyTestResult(null);
     try {
-      const res = await fetch("/api/compose/ping/engine", {
+      const targetModel =
+        typeof window !== "undefined"
+          ? window.localStorage.getItem("sd_paper_model") || "auto"
+          : "auto";
+      const qs =
+        targetModel && targetModel !== "auto" && targetModel !== "openai/gpt-oss-120b"
+          ? `?model=${encodeURIComponent(targetModel)}`
+          : "";
+      const res = await fetch(`/api/compose/ping/engine${qs}`, {
         headers: { "x-gemini-key": candidate },
       });
       const data = await res.json();
@@ -234,7 +249,7 @@ export default function SettingsModal({
       } else {
         setKeyTestResult({
           ok: false,
-          message: data.error || "No response from Gemini",
+          message: `${data.model ? `[${data.model}] ` : ""}${data.error || "No response from Gemini"}`,
         });
       }
     } catch (e) {
@@ -255,12 +270,71 @@ export default function SettingsModal({
     flashLine("API key removed", false);
   };
 
+  const handleSaveGroqKey = () => {
+    const trimmed = groqInput.trim();
+    if (trimmed && trimmed.length < 20) {
+      flashLine("Groq key must be at least 20 characters.", true);
+      return;
+    }
+    setGroqByokKey(trimmed);
+    setGroqSavedKey(trimmed);
+    setGroqInput(trimmed);
+    setGroqTestResult(null);
+    flashLine(trimmed ? "Groq API key saved" : "Groq API key removed", false);
+  };
+
+  const handleTestGroqKey = async () => {
+    const candidate = groqInput.trim() || groqSavedKey;
+    if (!candidate) {
+      setGroqTestResult({ ok: false, message: "Enter a Groq API key (gsk_...) first." });
+      return;
+    }
+    setGroqTesting(true);
+    setGroqTestResult(null);
+    try {
+      const res = await fetch(`/api/compose/ping/engine?provider=groq`, {
+        headers: { "x-groq-key": candidate },
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setGroqTestResult({
+          ok: true,
+          message: `Connected via ${data.model} (${data.elapsed_ms}ms)`,
+        });
+      } else {
+        setGroqTestResult({
+          ok: false,
+          message: `${data.model ? `[${data.model}] ` : ""}${data.error || "No response from Groq"}`,
+        });
+      }
+    } catch (e) {
+      setGroqTestResult({
+        ok: false,
+        message: e instanceof Error ? e.message : "Network error",
+      });
+    } finally {
+      setGroqTesting(false);
+    }
+  };
+
+  const handleClearGroqKey = () => {
+    setGroqByokKey("");
+    setGroqSavedKey("");
+    setGroqInput("");
+    setGroqTestResult(null);
+    flashLine("Groq API key removed", false);
+  };
+
   useEffect(() => {
     if (!open) return;
     const currentKey = getByokKey();
     setByokSavedKey(currentKey);
     setByokInput(currentKey);
     setKeyTestResult(null);
+    const currentGroq = getGroqByokKey();
+    setGroqSavedKey(currentGroq);
+    setGroqInput(currentGroq);
+    setGroqTestResult(null);
     setTab(
       initialTab ||
         (typeof window !== "undefined" && window.matchMedia("(min-width: 640px)").matches
@@ -500,7 +574,14 @@ export default function SettingsModal({
     THINKING_LEVELS.find((t) => t.id === (thinkingLevel || "auto")) || THINKING_LEVELS[0];
 
   const voiceHint = `${voiceId} · ${selectedVoiceModelOpt.label}`;
-  const aikeyHint = byokSavedKey ? "Custom key active" : "Server default";
+  const aikeyHint =
+    byokSavedKey && groqSavedKey
+      ? "Gemini + Groq active"
+      : groqSavedKey
+      ? "Groq (Papers) active"
+      : byokSavedKey
+      ? "Custom Gemini active"
+      : "Server default";
 
   const aikeyPane = (
     <section aria-label="AI Key (BYOK)" role="tabpanel" className="space-y-6">
@@ -597,11 +678,126 @@ export default function SettingsModal({
         )}
       </div>
 
+      <div className="border-t border-zinc-200/80 pt-5 space-y-3">
+        <div>
+          <h3 className={subHeadingCls}>Groq Key (Paper Generation Only — GPT-OSS 120B)</h3>
+          <p className="text-[12.5px] text-zinc-600 mt-1">
+            Stored only in this browser. Used exclusively for A4 paper authoring via{" "}
+            <span className="font-mono text-zinc-800">openai/gpt-oss-120b</span> (chat, OCR, and voice stay on Gemini).
+          </p>
+        </div>
+
+        <div className="relative">
+          <input
+            id="groq-byok-key-input"
+            type={showGroqText ? "text" : "password"}
+            value={groqInput}
+            onChange={(e) => setGroqInput(e.target.value)}
+            placeholder="gsk_..."
+            className="w-full min-h-[42px] rounded-xl border border-zinc-200 bg-white pl-3.5 pr-10 py-2 text-[13px] font-mono text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/35 focus:border-emerald-500 transition"
+            autoComplete="off"
+            spellCheck="false"
+            aria-label="Groq API Key"
+          />
+          <button
+            type="button"
+            onClick={() => setShowGroqText((v) => !v)}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-zinc-400 hover:text-zinc-700 transition cursor-pointer"
+            aria-label={showGroqText ? "Hide Groq key" : "Show Groq key"}
+          >
+            {showGroqText ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleSaveGroqKey}
+            className="min-h-[40px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-[13px] font-semibold transition flex items-center gap-1.5 cursor-pointer"
+          >
+            <Check className="w-4 h-4" />
+            Save Key
+          </button>
+
+          <button
+            type="button"
+            onClick={handleTestGroqKey}
+            disabled={groqTesting}
+            className="min-h-[40px] px-3.5 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-800 text-[13px] font-semibold transition flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+          >
+            {groqTesting ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Sparkles className="w-4 h-4 text-emerald-600" />
+            )}
+            {groqTesting ? "Testing…" : "Test"}
+          </button>
+
+          {onPaperModelChange && (
+            <button
+              type="button"
+              onClick={() => {
+                onPaperModelChange("openai/gpt-oss-120b");
+                flashSaved("Paper Model: Groq GPT-OSS 120B");
+              }}
+              className={`min-h-[40px] px-3.5 rounded-xl border text-[12.5px] font-semibold transition cursor-pointer ${
+                paperModel === "openai/gpt-oss-120b"
+                  ? "border-emerald-600 bg-emerald-50 text-emerald-800"
+                  : "border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-800"
+              }`}
+            >
+              {paperModel === "openai/gpt-oss-120b"
+                ? "Active for Papers"
+                : "Use GPT-OSS 120B for Papers"}
+            </button>
+          )}
+
+          {groqSavedKey && (
+            <button
+              type="button"
+              onClick={handleClearGroqKey}
+              className="min-h-[40px] px-3 rounded-xl text-red-600 hover:bg-red-50 text-[13px] font-semibold transition cursor-pointer ml-auto"
+            >
+              Remove
+            </button>
+          )}
+        </div>
+
+        <p className="text-[12px] text-zinc-500">
+          {groqSavedKey ? (
+            <span className="text-emerald-700 font-medium">
+              Groq key active for Papers{paperModel === "openai/gpt-oss-120b" ? " (GPT-OSS 120B selected)" : ""}
+            </span>
+          ) : (
+            <span>Optional — add to generate papers with GPT-OSS 120B</span>
+          )}
+        </p>
+
+        {groqTestResult && (
+          <div
+            className={`rounded-xl px-3.5 py-2.5 text-[12.5px] border ${
+              groqTestResult.ok
+                ? "bg-emerald-50/70 border-emerald-200 text-emerald-900"
+                : "bg-red-50/70 border-red-200 text-red-900"
+            }`}
+          >
+            <div className="flex items-center gap-1.5 font-semibold">
+              {groqTestResult.ok ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              ) : (
+                <ShieldAlert className="w-4 h-4 text-red-600 shrink-0" />
+              )}
+              <span>{groqTestResult.message}</span>
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="border-t border-zinc-200/80 pt-5 space-y-2">
         <h3 className={subHeadingCls}>Create a Key</h3>
         <ol className="text-[12.5px] text-zinc-600 space-y-1.5 list-decimal list-inside">
           <li>
-            Open{" "}
+            Gemini:{" "}
             <a
               href="https://aistudio.google.com/app/apikey"
               target="_blank"
@@ -610,10 +806,21 @@ export default function SettingsModal({
             >
               Google AI Studio <ExternalLink className="w-3 h-3" />
             </a>{" "}
-            and sign in.
+            — create and copy your Gemini key.
           </li>
-          <li>Select Create API key and copy it.</li>
-          <li>Paste above and save.</li>
+          <li>
+            Groq (Papers):{" "}
+            <a
+              href="https://console.groq.com/keys"
+              target="_blank"
+              rel="noreferrer"
+              className="text-emerald-700 font-semibold hover:underline inline-flex items-center gap-0.5"
+            >
+              Groq Console <ExternalLink className="w-3 h-3" />
+            </a>{" "}
+            — create and copy your <span className="font-mono">gsk_...</span> key.
+          </li>
+          <li>Paste above, Save, and click Test to verify.</li>
         </ol>
       </div>
     </section>

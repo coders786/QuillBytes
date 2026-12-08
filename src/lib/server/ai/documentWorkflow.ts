@@ -1,13 +1,16 @@
 import { type GoogleGenAI, type Part, Type } from "@google/genai";
 import type { DocumentArtifact, FormatSuggestion, SkillEvent } from "@/lib/api";
-import type { ProbabilityMathResult } from "../pythonTools";
+import { fetchUrlOrGdrivePdf, type ProbabilityMathResult } from "../pythonTools";
 import { paginateA4HtmlWithChromium } from "../pdfGenerator";
 import { nowIso } from "../store";
 import type { VerifiedBoardScheme } from "./boardSchemes";
 import {
+  ALLOWED_CHAT_MODELS,
   MODELS,
   buildSmartConfig,
+  extractStatusCode,
   generateWithModelFallback,
+  isHardQuotaExhausted,
   parseDataUrl,
   sanitizeConfigForModel,
   selectSmartModel,
@@ -28,6 +31,11 @@ import {
 const AUTHOR_TIMEOUT_MS = 140000;
 const STREAM_IDLE_MS = 75000;
 const STREAM_MAX_MS = 180000;
+const UNIFIED_STREAM_CONNECT_MS = 45000;
+const UNIFIED_STREAM_IDLE_MS = 120000;
+const UNIFIED_STREAM_MAX_MS = 280000;
+export const MIN_REQUIRED_RESEARCH_SEARCHES = 22;
+export const MIN_REQUIRED_RESEARCH_SOURCES = 5;
 
 const WORD_NUMBER_MAP: Record<string, number> = {
   one: 1,
@@ -549,6 +557,16 @@ ${spec.recommendedQueries.map((q) => `• ${q}`).join("\n")}
     );
     modelUsed = streamRes.modelUsed;
   } catch (err) {
+    const errStatus = extractStatusCode(err);
+    if (
+      isHardQuotaExhausted(err) ||
+      errStatus === 429 ||
+      errStatus === 401 ||
+      errStatus === 403 ||
+      errStatus === 404
+    ) {
+      throw err;
+    }
     if (!fullText.includes("</document_artifact>")) {
       fullText = "";
       if (opts.useGoogleSearch) {
@@ -574,6 +592,7 @@ ${spec.recommendedQueries.map((q) => `• ${q}`).join("\n")}
         altFallbackChain,
         {
           timeoutMs: AUTHOR_TIMEOUT_MS,
+          maxRetries: 0,
           allowToolStripOn400: true,
           stage: activeStage,
           complexity: selection.complexity,
@@ -698,6 +717,7 @@ Inspect the rendered page screenshot(s). Check for:
     },
     smartInspect.fallbackChain,
     {
+      maxRetries: 0,
       stage: "vision_qa_inspect",
       complexity: smartInspect.complexity,
       requestedThinkingLevel: thinkingLevel,
@@ -754,6 +774,7 @@ Return ONLY the fixed complete HTML inside <document_artifact id="${doc.doc_id}"
     },
     smartFix.fallbackChain,
     {
+      maxRetries: 0,
       stage: "vision_qa_fix",
       complexity: smartFix.complexity,
       requestedThinkingLevel: thinkingLevel,
@@ -928,6 +949,7 @@ export async function detectFormatWorkflow(
     },
     smartDetect.fallbackChain,
     {
+      maxRetries: 0,
       stage: "detect_format",
       complexity: smartDetect.complexity,
       requestedThinkingLevel: payload.thinkingLevel,
@@ -1145,7 +1167,17 @@ Produce Sections 1, 2, and 3 cleanly in Markdown for the teacher. Write every si
       }
     );
     modelUsed = streamRes.modelUsed;
-  } catch {
+  } catch (err) {
+    const errStatus = extractStatusCode(err);
+    if (
+      isHardQuotaExhausted(err) ||
+      errStatus === 429 ||
+      errStatus === 401 ||
+      errStatus === 403 ||
+      errStatus === 404
+    ) {
+      throw err;
+    }
     if (!fullText) {
       const reversedChain = [...smartScheme.fallbackChain].reverse();
       const fbModel = reversedChain[0] || smartScheme.model;
@@ -1161,6 +1193,7 @@ Produce Sections 1, 2, and 3 cleanly in Markdown for the teacher. Write every si
         reversedChain,
         {
           timeoutMs: AUTHOR_TIMEOUT_MS,
+          maxRetries: 0,
           allowToolStripOn400: true,
           stage: "scheme_draft",
           complexity: smartScheme.complexity,
@@ -1451,7 +1484,17 @@ CRITICAL COMPILATION INSTRUCTIONS:
         }
       );
       modelUsed = streamRes.modelUsed;
-    } catch {
+    } catch (err) {
+      const errStatus = extractStatusCode(err);
+      if (
+        isHardQuotaExhausted(err) ||
+        errStatus === 429 ||
+        errStatus === 401 ||
+        errStatus === 403 ||
+        errStatus === 404
+      ) {
+        throw err;
+      }
       if (!out.includes("</document_artifact>")) {
         const reversedChain = [...smartCompile.fallbackChain].reverse();
         const fbModel = reversedChain[0] || smartCompile.model;
@@ -1467,6 +1510,7 @@ CRITICAL COMPILATION INSTRUCTIONS:
           reversedChain,
           {
             timeoutMs: AUTHOR_TIMEOUT_MS,
+            maxRetries: 0,
             allowToolStripOn400: true,
             stage: "html_compile",
             complexity: smartCompile.complexity,
@@ -1638,7 +1682,7 @@ export function extractSubjectResearchSpec(
   let subjectUrduOrSindhi = "";
   if (/\b(sindhi|سنڌي|سندي)\b/i.test(text)) {
     subject = "Sindhi";
-    subjectUrduOrSindhi = "سنڌي لازمی / سنڌي سليس";
+    subjectUrduOrSindhi = "سنڌي لازمي / سليس سنڌي";
   } else if (/\b(islamiat|islamiyat|اسلامیات|islamic\s*studies)\b/i.test(text)) {
     subject = "Islamiat";
     subjectUrduOrSindhi = "اسلامیات لازمی";
@@ -1675,9 +1719,9 @@ export function extractSubjectResearchSpec(
 
   // 2. Detect Class / Level
   let classLevel = "Class 10 (SSC-II)";
-  if (/\b(class\s*9|9th|ix|نہم|ninth)\b/i.test(text)) {
+  if (/\b(class\s*9|9th|ix|نہم|ninth|نائين|نائون)\b/i.test(text)) {
     classLevel = "Class 9 (SSC-I)";
-  } else if (/\b(class\s*10|10th|x|دہم|tenth|matric)\b/i.test(text)) {
+  } else if (/\b(class\s*10|10th|x|دہم|tenth|matric|ڏهون|ڏهين)\b/i.test(text)) {
     classLevel = "Class 10 (SSC-II)";
   } else if (/\b(class\s*11|11th|xi|first\s*year|1st\s*year|hssc-?i|گیارہویں)\b/i.test(text)) {
     classLevel = "Class 11 (1st Year / HSSC-I)";
@@ -1721,6 +1765,9 @@ export function extractSubjectResearchSpec(
     examYear = yearMatch[1];
   }
 
+  const marksMatch = /\b(\d{2,3})\s*marks?\b/i.exec(text);
+  const marksTag = marksMatch ? `${marksMatch[1]} marks` : "75 marks";
+
   // 5. Detect Paper Language
   const isSindhi = subject === "Sindhi" || language === "sindhi" || sniffLanguage(taskPrompt) === "sindhi";
   const isUrdu = !isSindhi && (subject === "Islamiat" || subject === "Urdu" || subject === "Pakistan Studies" || subject === "Tarjuma-tul-Quran" || language === "urdu" || sniffLanguage(taskPrompt) === "urdu");
@@ -1748,6 +1795,9 @@ export function extractSubjectResearchSpec(
 
   // 7. YouTube Focus
   const boardShort = board.split(" ")[0];
+  const classNumMatch = /\b(9|10|11|12)\b/.exec(classLevel);
+  const classNum = classNumMatch ? classNumMatch[1] : "";
+  const classAlt = classNum ? `${classNum}th class` : classLevel;
   const youtubeFocus = `"${subject}" "${classLevel}" "${boardShort}" ${examYear} solved model paper, past paper solution, video lecture site:youtube.com`;
 
   // 8. Blogspot Focus
@@ -1760,12 +1810,12 @@ export function extractSubjectResearchSpec(
   let potentialPaperTopics: string[] = [];
   if (subject === "Sindhi") {
     potentialPaperTopics = [
-      "حصو الف: ڪثير الانتخابي سوال (MCQs) — درسي سبق، شاعري، ۽ گرامر",
+      "حصو الف: گھڻ چونڊائتا سوال (MCQs) — درسي سبق، شاعري، ۽ گرامر",
       "حصو ب: مختصر سوال — درسي سبقن ۽ نظمن جا سوال ۽ جواب",
       "حصو ب: شعرن جي تشريح يا بيت / شعر جو مفهوم",
-      "حصو ج: تفصيلي مضمون (Essay) — علم جا فائدا، وقت جي پابندي، سنڌ جو ثقافت، سائنس جا معجزا",
-      "حصو ج: خط يا درخواست (Application/Letter) — موڪل جي درخواست، پرنسپال ڏانهن خط",
-      "حصو ج: گرامر ۽ سنڌي سليس — اسم، فعل، ضمير، صفت، واحد جمع، ضد",
+      "حصو ج: تفصيلي مضمون (Essay) — درسي ۽ سماجي موضوع",
+      "حصو ج: خط يا درخواست (Application/Letter) — باضابطه درخواست يا خط",
+      "حصو ج: گرامر ۽ سنڌي سليس — اسم، فعل، ضمير، صفت، واحد جمع، ضد، محاورا",
     ];
   } else if (subject === "Islamiat") {
     potentialPaperTopics = [
@@ -1792,15 +1842,50 @@ export function extractSubjectResearchSpec(
     ];
   }
 
-  // 11. Recommended Queries
-  const recommendedQueries = [
-    `${boardShort} ${classLevel} ${subject} ${examYear} model paper`,
-    `Adamjee coaching ${classLevel} ${subject} notes`,
-    `Practical centre ${classLevel} ${subject} paper blogspot`,
-    `${classLevel} ${subject} ${boardShort} ${examYear} youtube`,
+  // 11. Recommended Queries (24+ unique searches covering official boards, STBB, coaching sites, blogspots, Drive PDFs, YouTube, past papers, grammar/chapters)
+  const rawQueries = [
+    `${boardShort} ${classLevel} ${subject} ${examYear} model paper ${marksTag}`,
+    `${boardShort} ${classAlt} ${subject} syllabus ${examYear} official`,
     `filetype:pdf ${boardShort} ${classLevel} ${subject} model paper ${examYear}`,
-    `Taleem360 ${classLevel} ${subject} guess paper`,
+    `filetype:pdf ${classAlt} ${subject} ${boardShort} past papers`,
+    `${boardShort} ${classAlt} ${subject} paper pattern ${marksTag} section A B C`,
+    `STBB ${classAlt} ${subject} textbook chapters index syllabus PDF`,
+    `${classAlt} ${subject} Sindh textbook board new book lessons list`,
+    `site:adamjeecoaching.blogspot.com ${classAlt} ${subject} notes`,
+    `site:adamjeecoaching.blogspot.com ${classAlt} ${subject} model paper`,
+    `site:practicalcentre.blogspot.com ${classAlt} ${subject} guess paper`,
+    `site:taleem360.com ${classAlt} ${subject} Sindh board`,
+    `site:sindhstudy.com ${classAlt} ${subject} past papers`,
+    `site:ilmkidunya.com ${classAlt} ${subject} ${boardShort} past papers`,
+    `site:zahidnotes.com ${classAlt} ${subject} notes`,
+    `${classAlt} ${subject} ${boardShort} solved model paper site:blogspot.com`,
+    `site:drive.google.com ${classAlt} ${subject} ${boardShort} paper pdf`,
+    `site:youtube.com ${classAlt} ${subject} ${boardShort} ${examYear} solved model paper`,
+    `site:youtube.com ${classAlt} ${subject} ${boardShort} important questions guess paper`,
+    `${boardShort} ${classAlt} ${subject} MCQs objective bank ${examYear}`,
+    `${boardShort} ${classAlt} ${subject} important short questions answers`,
+    `${boardShort} ${classAlt} ${subject} important essays letters grammar`,
+    `BISE Hyderabad ${classAlt} ${subject} model paper ${examYear}`,
+    `${classAlt} ${subject} ${boardShort} 2025 2026 solved paper`,
+    `${classAlt} ${subject} ${boardShort} target paper ${examYear} 100% important`,
+    ...(subject === "Sindhi"
+      ? [
+          `${classAlt} Sindhi Salees compulsory ${boardShort} chapters poems central idea`,
+          `سنڌي ${classNum === "10" ? "ڏهون" : classLevel} ماڊل پيپر ${boardShort} ${examYear}`,
+        ]
+      : []),
   ];
+
+  const seenQ = new Set<string>();
+  const recommendedQueries: string[] = [];
+  for (const q of rawQueries) {
+    const clean = q.replace(/\s+/g, " ").trim();
+    const key = clean.toLowerCase();
+    if (clean && !seenQ.has(key)) {
+      seenQ.add(key);
+      recommendedQueries.push(clean);
+    }
+  }
 
   return {
     subject,
@@ -1819,10 +1904,42 @@ export function extractSubjectResearchSpec(
 }
 
 /**
+ * Deterministic guard preventing Class 9 template/memorized syllabus leaks when Class 10 was requested.
+ */
+export function detectClassMismatchLeak(
+  html: string,
+  taskPrompt: string,
+  targetClassLevel: string
+): { leaked: boolean; reason?: string } {
+  const promptLow = (taskPrompt || "").toLowerCase();
+  const targetIsClass10 = /\b(class\s*10|10th|ssc-?ii)\b/i.test(targetClassLevel);
+  const promptExplicitlyAsksClass9 = /\b(class\s*9|9th|\bix\b|نائون|نائين|نہم)\b/i.test(promptLow);
+
+  if (!targetIsClass10 || promptExplicitlyAsksClass9) {
+    return { leaked: false };
+  }
+
+  const headSnippet = stripHtmlToText(html).slice(0, 1400);
+  if (
+    /\b(class\s*(?:9|ix)\b|9th\s*class|ssc[-\s]*i\b(?!i))/i.test(headSnippet) ||
+    /(?:ڪلاس\s*(?:نائون|نائين)|جماعت\s*(?:نہم|نویں)|نائون\s*(?:سائنس|جنرل)?\s*گروپ)/.test(headSnippet)
+  ) {
+    return {
+      leaked: true,
+      reason:
+        "Generated document header/body referenced Class 9 instead of the requested Class 10 syllabus.",
+    };
+  }
+  return { leaked: false };
+}
+
+/**
  * Unified Single-Call Generation & Research Pipeline:
- * Combines Google Search grounding, syllabus planning, question drafting, and A4 HTML artifact
- * output into ONE single API call — reducing quota consumption from 5 calls to 1 call and
- * eliminating 429 rate limit errors.
+ * Executes ONE single API call to Gemini 4 Hydrogen (`gemini-4-hydrogen`) with:
+ * - ThinkingLevel.HIGH (no downgrade, zero maxOutputTokens output cap)
+ * - Built-in tools combined in one call: googleSearch + urlContext + codeExecution
+ * - Obligatory >= 22 unique web searches & >= 5 verified sources BEFORE generating HTML
+ * - Pre-call pure-Python iframe & multi-link PDF unpacking for pasted URLs (0 extra AI calls)
  */
 export async function generateUnifiedResearchedDocument(opts: {
   ai: GoogleGenAI;
@@ -1855,7 +1972,7 @@ export async function generateUnifiedResearchedDocument(opts: {
     type: "status",
     phase: "working",
     heartbeat: true,
-    message: "Researching syllabus & drafting document in one pass...",
+    message: "Hydrogen deep web research (22+ searches, code verification & A4 drafting)...",
   });
 
   const docLang =
@@ -1868,15 +1985,102 @@ export async function generateUnifiedResearchedDocument(opts: {
     new Set((opts.taskPrompt.match(/https?:\/\/[^\s<>"{}|\\^`[\]()]+/gi) || []).slice(0, 6))
   );
 
+  // Route strictly through unified_author -> Gemini 4 Hydrogen, ThinkingLevel.HIGH first (never XHIGH), no maxOutputTokens cap
   const smartModel = selectSmartModel({
-    stage: "scheme_draft",
-    requestedPaperModel: opts.model,
-    requestedThinkingLevel: opts.thinkingLevel,
+    stage: "unified_author",
+    requestedPaperModel: MODELS.PRIMARY,
+    requestedThinkingLevel: "high",
     text: `${opts.taskPrompt} ${opts.canonicalScheme?.label || ""}`,
     language: docLang,
     useSearch: true,
-    useCodeExecution: false,
+    useCodeExecution: true,
   });
+
+  const hasExplicitClassInTask =
+    /\b(class\s*\d{1,2}|\d{1,2}th|\b(?:ix|x|xi|xii)\b|نہم|دہم|نائين|نائون|ڏهون|ڏهين|matric|1st\s*year|2nd\s*year)\b/i.test(
+      opts.taskPrompt
+    );
+  const hasExplicitSubjectInTask =
+    /\b(sindhi|سنڌي|islamiat|islamiyat|اسلامیات|urdu|اردو|pakistan\s*studies|pak\s*studies|tarjuma|physics|chemistry|biology|math|maths|mathematics|computer|english)\b/i.test(
+      opts.taskPrompt
+    );
+  const specInput =
+    hasExplicitClassInTask && hasExplicitSubjectInTask
+      ? opts.taskPrompt
+      : [opts.taskPrompt, opts.combinedTeacherContext].filter(Boolean).join("\n");
+  const researchSpec = extractSubjectResearchSpec(specInput, opts.canonicalScheme, docLang);
+
+  // Zero-extra-AI-call local Python pre-scrape for any URLs inside the prompt/context
+  // Unwraps iframes, embedded viewers, Google Drive tokens, and multi-link download pages.
+  let preScrapedContext = "";
+  const preScrapedCitations: GroundingCitation[] = [];
+  const preScrapedPdfParts: Part[] = [];
+
+  if (detectedUrls.length > 0) {
+    opts.emit({
+      type: "status",
+      phase: "working",
+      heartbeat: true,
+      message: "Unpacking linked pages, iframes & PDF downloads...",
+    });
+    const scrapedResults = await Promise.all(
+      detectedUrls.slice(0, 3).map((u) =>
+        fetchUrlOrGdrivePdf(u, {
+          followPdf: true,
+          maxLinks: 5,
+          skipVisionOcr: true,
+          keepScannedPdfBytes: true,
+        })
+      )
+    );
+    for (const sr of scrapedResults) {
+      if (!sr.ok) continue;
+      preScrapedCitations.push({
+        title: sr.title || sr.url,
+        url: sr.final_url || sr.url,
+        via: "python_iframe_multilink",
+        kind: sr.kind === "pdf" ? "pdf" : "web",
+      });
+      const chunks: string[] = [];
+      if (sr.text) chunks.push(sr.text.slice(0, 8000));
+      if (Array.isArray(sr.attached_pdfs) && sr.attached_pdfs.length > 0) {
+        for (const pdf of sr.attached_pdfs) {
+          preScrapedCitations.push({
+            title: `Downloaded PDF (${pdf.url.split("/").pop() || "document"})`,
+            url: pdf.final_url || pdf.url,
+            via: "python_multilink_pdf",
+            kind: "pdf",
+          });
+          if (pdf.text) {
+            chunks.push(`[ATTACHED PDF ${pdf.url}]\n${pdf.text.slice(0, 6000)}`);
+          } else if (pdf.pdf_base64 && preScrapedPdfParts.length < 2 && (pdf.byte_length || 0) <= 3_500_000) {
+            preScrapedPdfParts.push({
+              inlineData: { mimeType: "application/pdf", data: pdf.pdf_base64 },
+            });
+          }
+        }
+      } else if (sr.kind === "pdf" && !sr.text && sr.pdf_base64 && preScrapedPdfParts.length < 2 && (sr.byte_length || 0) <= 3_500_000) {
+        preScrapedPdfParts.push({
+          inlineData: { mimeType: "application/pdf", data: sr.pdf_base64 },
+        });
+      }
+      if (sr.discovered_pdfs?.length) {
+        chunks.push(`DISCOVERED PDF LINKS:\n${sr.discovered_pdfs.join("\n")}`);
+      }
+      if (sr.discovered_gdrive?.length) {
+        chunks.push(`DISCOVERED GOOGLE DRIVE LINKS:\n${sr.discovered_gdrive.join("\n")}`);
+      }
+      if (sr.discovered_iframes?.length) {
+        chunks.push(`DISCOVERED IFRAME LINKS:\n${sr.discovered_iframes.join("\n")}`);
+      }
+      if (sr.discovered_download_pages?.length) {
+        chunks.push(`DISCOVERED DOWNLOAD SUB-LINKS:\n${sr.discovered_download_pages.join("\n")}`);
+      }
+      if (chunks.length > 0) {
+        preScrapedContext += `\n=== UNPACKED SOURCE (${sr.title || sr.url}) ===\n${chunks.join("\n\n")}\n`;
+      }
+    }
+  }
 
   const schemeLock = opts.canonicalScheme
     ? `\nOFFICIAL BOARD SCHEME (${opts.canonicalScheme.label}):\n${opts.canonicalScheme.blueprintMarkdown}\n`
@@ -1890,69 +2094,76 @@ export async function generateUnifiedResearchedDocument(opts: {
 
   const langContentGuidance =
     docLang === "sindhi"
-      ? "Write 100% in pure Sindhi (سنڌي) using authentic Sindhi letters (ڪ ڏ ٽ ٿ ڄ ڻ ڱ ڙ ٻ ڀ ڃ ڦ ڳ ڍ ڌ ٺ), pure Sindhi labels (حصو الف/ب/ج، ڪل نمبر، وقت، سوال نمبر، يا، نوٽ), and Sindhi article/essay prose where requested. ZERO Urdu, Hindi, or English labels."
+      ? "Write 100% in pure Sindhi (سنڌي) using authentic Sindhi letters (ڪ ڏ ٽ ٿ ڄ ڻ ڱ ڙ ٻ ڀ ڃ ڦ ڳ ڍ ڌ ٺ), pure Sindhi labels (حصو الف/ب/ج، ڪل مارڪون، وقت، سوال نمبر، يا، نوٽ), and authentic Sindhi syllabus questions. ZERO Urdu, Hindi, or English labels."
       : docLang === "urdu"
       ? "Write in 100% pure Urdu with vocalized Arabic (اعراب) and Eastern digits (۰-۹). ZERO Hindi or English labels."
       : "Write clear, high-fidelity English questions or articles using clean HTML math formatting (NO raw $...$ LaTeX).";
 
-  const researchSpec = extractSubjectResearchSpec(opts.taskPrompt, opts.canonicalScheme, docLang);
-
   const subjectResearchDirectives = `
 ================================================================================
-UNIFIED WEB RESEARCH DIRECTIVES (SINGLE CALL — MANDATORY GOOGLE SEARCH GROUNDING):
-Subject: ${researchSpec.subject} (${researchSpec.subjectUrduOrSindhi || researchSpec.subject})
-Class/Grade: ${researchSpec.classLevel}
-Board / Curriculum: ${researchSpec.board}
-Examination Year / Academic Session: ${researchSpec.examYear}
+MANDATORY SINGLE-CALL RESEARCH & CODE-VERIFICATION PROTOCOL (GEMINI 4 HYDROGEN):
+Target Subject: ${researchSpec.subject} (${researchSpec.subjectUrduOrSindhi || researchSpec.subject})
+Target Class/Grade: ${researchSpec.classLevel}  <-- STRICT LOCK! NEVER substitute another class (e.g., NEVER use Class 9 content or headers when Class 10 is requested!).
+Target Board / Curriculum: ${researchSpec.board}
+Target Session / Year: ${researchSpec.examYear}
 
-You MUST execute native Google Search inside this SINGLE request to gather authentic materials:
-1. COACHING SITES: Query top coaching centers (${researchSpec.coachingSites.slice(0, 4).join(", ")}) for ${researchSpec.classLevel} ${researchSpec.subject} notes, chapter summaries, MCQs, and past model papers.
-2. CURRENT YEAR YOUTUBE: Query YouTube for ${researchSpec.examYear} solved model paper videos, lectures, and guess papers (${researchSpec.youtubeFocus}).
-3. EDUCATIONAL BLOGSPOTS: Query educational blogspot portals (${researchSpec.blogspotFocus}) for chapter notes and grammar/composition guidelines.
-4. OFFICIAL BOARD PAPERS & PDFS: Query official board repositories (${researchSpec.pdfAndBoardFocus}) for authentic blueprint marks, section divisions, and past paper PDFs.
-5. POTENTIAL PAPER TOPICS & QUESTIONS: Verify high-frequency questions (${researchSpec.potentialPaperTopics.slice(0, 5).join(" | ")}) for ${researchSpec.examYear}.
+STRICT OBLIGATORY RULES (NO GUESSING, NO FAKING):
+1. MINIMUM 22 UNIQUE GOOGLE SEARCHES: You MUST execute AT LEAST 22 unique, distinct \`googleSearch\` queries inside this single API call covering official board papers, STBB/textbook chapters, coaching sites (${researchSpec.coachingSites.slice(0, 4).join(", ")}), educational blogspots, YouTube solved paper walkthroughs, and direct PDFs.
+2. MINIMUM 5 VERIFIED SOURCES BEFORE ANY HTML: You MUST read and synthesize AT LEAST 5 distinct real web sources using \`googleSearch\` + \`urlContext\` BEFORE generating a single character of \`<document_artifact>\` HTML. Never guess textbook chapters, poem names, essays, or question banks from memory or template placeholders!
+3. IFRAME & MULTI-LINK DOWNLOAD RECOVERY:
+   - Many board portals, Blogspot pages, Taleem360, SindhStudy, and coaching sites wrap model papers inside an \`<iframe>\` (e.g. embedded Google Drive preview) or list multiple download links.
+   - Whenever a page returned by \`googleSearch\` or inspected by \`urlContext\` is a download index or contains an \`<iframe>\` / multiple links instead of full question text:
+     (a) Inspect the page with \`urlContext\` to extract any direct \`.pdf\`, \`drive.google.com\`, or download sub-page URLs, and pass those direct links to \`urlContext\`; AND
+     (b) Execute targeted follow-up \`googleSearch\` queries (\`site:drive.google.com ...\`, \`filetype:pdf ...\`, \`site:adamjeecoaching.blogspot.com ...\`, exact lesson/paper title queries) until actual readable syllabus & question content is retrieved!
+4. MANDATORY PYTHON CODE EXECUTION (\`codeExecution\`):
+   - You MUST invoke your Python \`codeExecution\` tool inside this exact same request to verify:
+     (a) Total unique search queries executed >= 22,
+     (b) Total distinct verified web sources consulted >= 5,
+     (c) Target class/year/subject consistency (${researchSpec.classLevel}, ${researchSpec.examYear}, ${researchSpec.subject} — assert zero Class 9 / wrong-class drift),
+     (d) Exact arithmetic marks breakdown (Section A + Section B + Section C == requested total marks).
 
-RECOMMENDED SEARCH SEEDS TO ACTIVATE:
-${researchSpec.recommendedQueries.map((q) => `• ${q}`).join("\n")}
-
-ZERO DOUBLE REQUESTS:
-Execute all searches, synthesize the authentic curriculum facts, and immediately generate the complete <document_artifact ...> in this exact response.
+RESEARCH QUERY LAUNCHPAD (execute these and additional follow-ups to reach >= 22 unique searches):
+${researchSpec.recommendedQueries.map((q, idx) => `${idx + 1}. ${q}`).join("\n")}
 ================================================================================`;
 
   const unifiedSystemPrompt = `${baseArchitectPrompt}
 
 ${subjectResearchDirectives}
 
-ONE-PASS GROUNDED RESEARCH & DOCUMENT PROTOCOL:
-Use your native Google Search tool (and URL Context when URLs are given) INSIDE THIS SINGLE REQUEST to verify board scheme, current syllabus chapters, past papers, coaching notes, or article facts. Never invent or guess unverified URLs.
-
-REQUIRED SINGLE-PASS OUTPUT:
-1. Brief Syllabus/Outline note & real citations found (only real links returned by search).
-2. IMMEDIATELY emit the COMPLETE printable A4 HTML inside:
+SINGLE-CALL EXECUTION FLOW:
+Step 1: Execute >= 22 unique \`googleSearch\` queries + \`urlContext\` reads (recovering from any iframe/multi-link pages) until >= 5 real sources are thoroughly verified for ${researchSpec.classLevel} ${researchSpec.subject} (${researchSpec.examYear}).
+Step 2: Run Python via \`codeExecution\` to audit your search count (>= 22), source count (>= 5), class/subject/year lock, and exact marks sum.
+Step 3: Output a concise summary listing the real researched syllabus facts and verified URLs found (ONLY real URLs returned by tools), followed immediately by ONE complete printable A4 HTML document inside:
 <document_artifact id="doc_1" title="Short Clean Title">
 <!DOCTYPE html><html dir="${isRtlPaper ? "rtl" : "ltr"}">...</html>
 </document_artifact>
-(${langContentGuidance} Zero placeholders or "...").
+(${langContentGuidance} Zero placeholders, zero "..." truncation, zero wrong-class template text).
 ${schemeLock}
 ${targetPages && targetPages >= 4 ? `Target roughly ${targetPages} well-spaced A4 pages with main masthead ONLY on Page 1.` : ""}`;
 
   const userPrompt = `TASK: ${opts.taskPrompt}
 ${opts.combinedTeacherContext && opts.combinedTeacherContext !== opts.taskPrompt ? `\nCONTEXT:\n${opts.combinedTeacherContext.slice(0, 1500)}` : ""}
 ${opts.canonicalScheme ? `\nBLUEPRINT:\n${opts.canonicalScheme.blueprintMarkdown}` : ""}
-${opts.templateBaseHtml ? `\nTEMPLATE REFERENCE:\n${opts.templateBaseHtml.slice(0, 4000)}` : ""}
+${preScrapedContext ? `\nPRE-UNPACKED URL / IFRAME / PDF CONTENT:\n${preScrapedContext.slice(0, 16000)}` : ""}
+${
+  opts.templateBaseHtml
+    ? `\nVISUAL CSS / PRINT LAYOUT SKELETON ONLY (DO NOT COPY ITS HEADER TEXT, CLASS LEVEL, SUBJECT, YEAR, OR QUESTIONS — REPLACE 100% WITH LIVE-RESEARCHED ${researchSpec.classLevel} ${researchSpec.subject} ${researchSpec.examYear} CONTENT):\n${opts.templateBaseHtml.slice(0, 4000)}`
+    : ""
+}
 
-RESEARCH TARGETS FOR THIS PAPER:
-- Class & Subject: ${researchSpec.classLevel} — ${researchSpec.subject} (${researchSpec.examYear})
-- Targeted Coaching Portals: ${researchSpec.coachingSites.slice(0, 3).join(", ")}
-- YouTube Lectures & Solved Papers: ${researchSpec.examYear} model papers & walkthroughs
-- Educational Blogspots & Official ${researchSpec.board} PDFs: Past papers and syllabus distribution
+MANDATORY EXECUTION CHECKLIST FOR THIS SINGLE HYDROGEN CALL:
+- Class & Subject Lock: ${researchSpec.classLevel} — ${researchSpec.subject} (${researchSpec.examYear}), ${researchSpec.board}.
+- Execute >= 22 unique Google Search queries (\`googleSearch\`) and inspect >= 5 real sources (\`urlContext\`) BEFORE generating HTML.
+- If any search result or URL uses an \`<iframe>\` or lists multiple download links, inspect it with \`urlContext\` for direct PDF/Drive URLs and follow up with targeted \`googleSearch\` queries (\`filetype:pdf\`, \`site:drive.google.com\`, mirror portals) so you read actual syllabus/paper content.
+- Run Python (\`codeExecution\`) to verify >= 22 searches, >= 5 verified sources, correct class (${researchSpec.classLevel}), and exact marks totals.
+- Return the brief research summary + COMPLETE \`<document_artifact id="doc_1" title="...">...</document_artifact>\` in this single pass.`;
 
-Research with Google Search right now inside this unified call and return the brief summary + COMPLETE <document_artifact id="doc_1" title="...">...</document_artifact> in this single pass.`;
-
-  const unifiedTools: Array<Record<string, unknown>> = [{ googleSearch: {} }];
-  if (detectedUrls.length > 0) {
-    unifiedTools.push({ urlContext: {} });
-  }
+  // Combine Google Search, URL Context, and Code Execution inside ONE single Gemini 4 Hydrogen call
+  const unifiedTools: Array<Record<string, unknown>> = [
+    { googleSearch: {} },
+    { urlContext: {} },
+    { codeExecution: {} },
+  ];
 
   const rawConfig = buildSmartConfig(smartModel, {
     systemInstruction: unifiedSystemPrompt,
@@ -1966,126 +2177,154 @@ Research with Google Search right now inside this unified call and return the br
   const collectedParts: Array<Record<string, unknown>> = [];
   const groundingMetadataList: Array<Record<string, unknown>> = [];
   const urlContextMetadataList: Array<Record<string, unknown>> = [];
+  let searchStatusNotified = false;
+  let codeStatusNotified = false;
 
-  try {
-    const streamRes = await streamWithModelFallback(
-      opts.ai,
-      smartModel.model,
-      {
-        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-        config: rawConfig as Parameters<GoogleGenAI["models"]["generateContentStream"]>[0]["config"],
-      },
-      (chunk) => {
-        const candidate = (chunk as { candidates?: unknown[] }).candidates?.[0] as
-          | Record<string, unknown>
-          | undefined;
-        if (candidate?.groundingMetadata) {
-          groundingMetadataList.push(candidate.groundingMetadata as Record<string, unknown>);
+  const streamRes = await streamWithModelFallback(
+    opts.ai,
+    smartModel.model,
+    {
+      contents: [{ role: "user", parts: [{ text: userPrompt }, ...preScrapedPdfParts] }],
+      config: rawConfig as Parameters<GoogleGenAI["models"]["generateContentStream"]>[0]["config"],
+    },
+    (chunk) => {
+      const candidate = (chunk as { candidates?: unknown[] }).candidates?.[0] as
+        | Record<string, unknown>
+        | undefined;
+      if (candidate?.groundingMetadata) {
+        groundingMetadataList.push(candidate.groundingMetadata as Record<string, unknown>);
+        if (!searchStatusNotified) {
+          searchStatusNotified = true;
+          opts.emit({
+            type: "status",
+            phase: "working",
+            heartbeat: true,
+            message: "Verifying web search sources & curriculum...",
+          });
         }
-        if (candidate?.urlContextMetadata) {
-          urlContextMetadataList.push(candidate.urlContextMetadata as Record<string, unknown>);
-        }
+      }
+      if (candidate?.urlContextMetadata) {
+        urlContextMetadataList.push(candidate.urlContextMetadata as Record<string, unknown>);
+      }
 
-        const content = candidate?.content as { parts?: Array<Record<string, unknown>> } | undefined;
-        let delta = "";
-        if (Array.isArray(content?.parts) && content.parts.length > 0) {
-          for (const p of content.parts) {
-            if (!p) continue;
-            collectedParts.push(p);
-            if (p.thought && typeof p.text === "string" && p.text) {
-              opts.emit({ type: "thinking", text: p.text });
-            } else if (typeof p.text === "string" && p.text) {
-              delta += p.text;
-            }
-          }
-        } else if ((chunk as { text?: string }).text) {
-          delta = (chunk as { text?: string }).text || "";
-        }
-        if (!delta) return;
-        fullText += delta;
-        if (!inArtifact) {
-          const openIdx = fullText.indexOf("<document_artifact");
-          if (openIdx >= 0) {
-            inArtifact = true;
-            const visibleBefore = fullText.slice(0, openIdx).trim();
-            if (visibleBefore.length > streamedVisible.length) {
-              opts.emit({ type: "token", text: visibleBefore.slice(streamedVisible.length), reset: false });
-              streamedVisible = visibleBefore;
-            }
+      const content = candidate?.content as { parts?: Array<Record<string, unknown>> } | undefined;
+      let delta = "";
+      if (Array.isArray(content?.parts) && content.parts.length > 0) {
+        for (const p of content.parts) {
+          if (!p) continue;
+          collectedParts.push(p);
+          if (p.executableCode && typeof p.executableCode === "object" && !codeStatusNotified) {
+            codeStatusNotified = true;
             opts.emit({
               type: "status",
               phase: "working",
               heartbeat: true,
-              message: "A4 layout tayyar ho raha hai...",
+              message: "Running Python code verification...",
             });
-          } else {
-            const safeLen = Math.max(0, fullText.length - 20);
-            if (safeLen > streamedVisible.length) {
-              const vis = fullText.slice(streamedVisible.length, safeLen);
-              opts.emit({ type: "token", text: vis, reset: false });
-              streamedVisible += vis;
-            }
+          }
+          if (p.thought && typeof p.text === "string" && p.text) {
+            opts.emit({ type: "thinking", text: p.text });
+          } else if (typeof p.text === "string" && p.text) {
+            delta += p.text;
           }
         }
-      },
-      smartModel.fallbackChain,
-      {
-        connectTimeoutMs: 30000,
-        idleMs: STREAM_IDLE_MS,
-        maxMs: STREAM_MAX_MS,
-        allowToolStripOn400: true,
-        stage: "unified_author",
-        complexity: smartModel.complexity,
-        requestedThinkingLevel: opts.thinkingLevel,
-        label: "generateUnifiedResearchedDocument",
-        onRetryReset: () => {
-          fullText = "";
-          streamedVisible = "";
-          inArtifact = false;
-        },
+      } else if ((chunk as { text?: string }).text) {
+        delta = (chunk as { text?: string }).text || "";
       }
-    );
-    modelUsed = streamRes.modelUsed;
-  } catch {
-    if (!fullText) {
-      const reversedChain = [...smartModel.fallbackChain].reverse();
-      const fbModel = reversedChain[0] || smartModel.model;
-      const resp = await generateWithModelFallback(
-        opts.ai,
-        fbModel,
-        {
-          contents: userPrompt,
-          config: rawConfig as Parameters<GoogleGenAI["models"]["generateContent"]>[0]["config"],
-        },
-        reversedChain,
-        {
-          timeoutMs: AUTHOR_TIMEOUT_MS,
-          allowToolStripOn400: true,
-          stage: "unified_author",
-          complexity: smartModel.complexity,
-          requestedThinkingLevel: opts.thinkingLevel,
+      if (!delta) return;
+      fullText += delta;
+      if (!inArtifact) {
+        const openIdx = fullText.indexOf("<document_artifact");
+        if (openIdx >= 0) {
+          inArtifact = true;
+          const visibleBefore = fullText.slice(0, openIdx).trim();
+          if (visibleBefore.length > streamedVisible.length) {
+            opts.emit({ type: "token", text: visibleBefore.slice(streamedVisible.length), reset: false });
+            streamedVisible = visibleBefore;
+          }
+          opts.emit({
+            type: "status",
+            phase: "working",
+            heartbeat: true,
+            message: "A4 layout tayyar ho raha hai...",
+          });
+        } else {
+          const safeLen = Math.max(0, fullText.length - 20);
+          if (safeLen > streamedVisible.length) {
+            const vis = fullText.slice(streamedVisible.length, safeLen);
+            opts.emit({ type: "token", text: vis, reset: false });
+            streamedVisible += vis;
+          }
         }
-      );
-      fullText = resp.text || "";
-      modelUsed = fbModel;
-      const fbCand = resp.candidates?.[0] as Record<string, unknown> | undefined;
-      if (fbCand?.groundingMetadata) {
-        groundingMetadataList.push(fbCand.groundingMetadata as Record<string, unknown>);
       }
-      if (fbCand?.urlContextMetadata) {
-        urlContextMetadataList.push(fbCand.urlContextMetadata as Record<string, unknown>);
-      }
-      const cleanPreview = extractArtifactTag(fullText)?.cleanReply || fullText;
-      if (cleanPreview) opts.emit({ type: "token", text: cleanPreview, reset: true });
+    },
+    smartModel.fallbackChain,
+    {
+      connectTimeoutMs: UNIFIED_STREAM_CONNECT_MS,
+      idleMs: UNIFIED_STREAM_IDLE_MS,
+      maxMs: UNIFIED_STREAM_MAX_MS,
+      allowToolStripOn400: false,
+      strictSingleCall: true,
+      maxRetries: 3,
+      stage: "unified_author",
+      complexity: smartModel.complexity,
+      requestedThinkingLevel: "high",
+      label: "generateUnifiedResearchedDocument",
+      onRetry: ({ attempt, maxRetries, delayMs, status, model }) => {
+        const waitSec = Math.max(5, Math.round(delayMs / 1000));
+        opts.emit({
+          type: "status",
+          phase: "retry",
+          status_code: status,
+          attempt,
+          max_attempts: maxRetries,
+          label: model,
+          message: `Waiting ${waitSec}s before retry ${attempt}/${maxRetries}...`,
+        });
+      },
+      onRetryReset: () => {
+        fullText = "";
+        streamedVisible = "";
+        inArtifact = false;
+        collectedParts.length = 0;
+        groundingMetadataList.length = 0;
+        urlContextMetadataList.length = 0;
+        searchStatusNotified = false;
+        codeStatusNotified = false;
+      },
     }
-  }
+  );
+  modelUsed = streamRes.modelUsed;
 
   const grounding = extractGroundingDetails(
     groundingMetadataList,
     opts.taskPrompt,
     urlContextMetadataList
   );
+  const liveWebSearchQueriesCount = grounding.queries.length;
+  const liveWebCitationsCount = grounding.citations.length;
+  if (preScrapedCitations.length > 0) {
+    const existingUrls = new Set(grounding.citations.map((c) => c.url.toLowerCase()));
+    for (const pc of preScrapedCitations) {
+      if (!existingUrls.has(pc.url.toLowerCase())) {
+        existingUrls.add(pc.url.toLowerCase());
+        grounding.citations.push(pc);
+      }
+    }
+  }
   const codeExec = extractCodeExecutionDetails(collectedParts);
+
+  // Honest Research Gate: NEVER fake research or pass unresearched HTML when web search failed or returned < 5 real sources
+  if (liveWebSearchQueriesCount === 0 && liveWebCitationsCount === 0) {
+    throw new Error(
+      "Live Google Search grounding did not execute any searches or return verified sources. Refusing to generate an unresearched paper — please try again."
+    );
+  }
+  if (grounding.citations.length < MIN_REQUIRED_RESEARCH_SOURCES) {
+    throw new Error(
+      `Live web research only verified ${grounding.citations.length} source(s) across ${grounding.queries.length} search(es); at least ${MIN_REQUIRED_RESEARCH_SOURCES} verified sources are required before generating HTML.`
+    );
+  }
 
   const parsed = extractArtifactTag(fullText);
   let resolvedHtml = "";
@@ -2095,44 +2334,14 @@ Research with Google Search right now inside this unified call and return the br
   } else if (fullText.includes('<div class="page"')) {
     resolvedHtml = sanitizeHtmlMathSyntax(fullText);
   } else {
-    opts.emit({
-      type: "status",
-      phase: "working",
-      heartbeat: true,
-      message: "Formatting printable A4 sheet...",
-    });
-    const compiled = await compileA4HtmlArtifact({
-      ai: opts.ai,
-      model: opts.model,
-      thinkingLevel: opts.thinkingLevel,
-      verifiedTextScheme: fullText,
-      taskPrompt: opts.taskPrompt,
-      title: opts.canonicalScheme?.label || "Document",
-      language: docLang,
-      canonicalScheme: opts.canonicalScheme,
-      templateId: opts.templateId,
-      templateBaseHtml: opts.templateBaseHtml,
-      templateName: opts.templateName,
-      emit: opts.emit,
-    });
-    if (grounding.citations.length > 0) {
-      compiled.doc.citations = grounding.citations.slice(0, 12);
-    }
-    if (grounding.queries.length > 0) {
-      compiled.doc.search_queries = grounding.queries.slice(0, 6);
-    }
-    return {
-      fullText,
-      title: compiled.doc.title,
-      language: docLang,
-      doc: compiled.doc,
-      audit: compiled.audit,
-      grounding,
-      codeExec,
-      modelUsed,
-      parameterProfile: `${smartModel.parameterProfile} (thinking: ${smartModel.thinkingLevel})`,
-      elapsedMs: Date.now() - startMs,
-    };
+    throw new Error(
+      "Research completed, but the model did not return a complete <document_artifact> HTML document in this single Hydrogen call. Please retry."
+    );
+  }
+
+  const classLeak = detectClassMismatchLeak(resolvedHtml, opts.taskPrompt, researchSpec.classLevel);
+  if (classLeak.leaked) {
+    throw new Error(classLeak.reason || "Generated paper drifted to the wrong class level.");
   }
 
   try {
@@ -2161,10 +2370,10 @@ Research with Google Search right now inside this unified call and return the br
     origin: opts.regenerate ? "regenerate" : "author",
   });
   if (grounding.citations.length > 0) {
-    doc.citations = grounding.citations.slice(0, 12);
+    doc.citations = grounding.citations.slice(0, 30);
   }
   if (grounding.queries.length > 0) {
-    doc.search_queries = grounding.queries.slice(0, 6);
+    doc.search_queries = grounding.queries.slice(0, 40);
   }
 
   return {

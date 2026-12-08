@@ -1,6 +1,12 @@
 import { NextResponse } from "next/server";
 import type { ComposeFilePayload, SkillEvent } from "@/lib/api";
-import { extractApiKeyFromRequest, extractStatusCode, formatAiError } from "@/lib/server/ai/models";
+import { extractGroqApiKeyFromRequest } from "@/lib/server/ai/groq";
+import {
+  extractApiKeyFromRequest,
+  extractQuotaDetails,
+  extractStatusCode,
+  formatAiError,
+} from "@/lib/server/ai/models";
 import {
   runOrchestratedTurnWorkflow,
   sessionToOut,
@@ -70,6 +76,7 @@ export async function POST(
           paperModel: body.paper_model,
           thinkingLevel: body.thinking_level,
           apiKey: extractApiKeyFromRequest(req),
+          groqApiKey: extractGroqApiKeyFromRequest(req),
           memoryIndex: body.memory_index,
           template: body.template,
           templateBaseHtml: body.template_base_html,
@@ -79,6 +86,23 @@ export async function POST(
         send({ type: "final", session: sessionToOut(updated) });
       } catch (err) {
         const upstream = extractStatusCode(err);
+        const isGroqErr = Boolean(
+          err &&
+            typeof err === "object" &&
+            (err as { provider?: unknown }).provider === "groq"
+        );
+        const keySource = isGroqErr
+          ? extractGroqApiKeyFromRequest(req)
+            ? "byok-groq"
+            : "server-groq"
+          : extractApiKeyFromRequest(req)
+          ? "byok"
+          : "server";
+        const quota = upstream === 429 && !isGroqErr ? extractQuotaDetails(err) : undefined;
+        const retriesAttempted =
+          err && typeof err === "object" && typeof (err as { retriesAttempted?: unknown }).retriesAttempted === "number"
+            ? (err as { retriesAttempted: number }).retriesAttempted
+            : undefined;
         const msg = err instanceof Error ? err.message : String(err);
         const friendly = formatAiError(err);
         session.messages.push({
@@ -87,15 +111,28 @@ export async function POST(
           meta: {
             engine_error: true,
             engine_error_reason: msg.slice(0, 300),
-            engine_error_detail: { status: upstream || 503, message: msg.slice(0, 500) },
+            engine_error_detail: {
+              status: upstream || 503,
+              key_source: keySource,
+              ...(quota ? { quota } : {}),
+              message: msg.slice(0, 500),
+              ...(retriesAttempted !== undefined ? { retries_attempted: retriesAttempted } : {}),
+            },
           },
         });
         send({
           type: "error",
           status_code: upstream || 503,
           upstream_status: upstream,
+          ...(retriesAttempted !== undefined ? { retries_attempted: retriesAttempted } : {}),
           detail: friendly,
-          dev_debug: { status: upstream, message: msg.slice(0, 500) },
+          dev_debug: {
+            status: upstream,
+            key_source: keySource,
+            ...(quota ? { quota } : {}),
+            message: msg.slice(0, 500),
+            ...(retriesAttempted !== undefined ? { retries_attempted: retriesAttempted } : {}),
+          },
         });
       } finally {
         try {

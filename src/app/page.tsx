@@ -87,7 +87,6 @@ import {
   saveLocalChat,
 } from "@/lib/chatStore";
 import {
-  appendVisionFixedEvent,
   arrivalRowIndex,
   docEventKey,
   useDocHighlight,
@@ -101,12 +100,10 @@ import {
   composeTurnBody,
   createComposeSession,
   deleteComposeSession,
-  detectFormat,
   fetchComposeCategories,
   fetchComposeSession,
   fetchComposeTemplates,
   fetchSavedTemplates,
-  fetchTopicRadar,
   forgetSession,
   getChatModel,
   getPaperModel,
@@ -127,10 +124,8 @@ import {
   rememberSession,
   renameComposeSession,
   RETRY_MAX_ATTEMPTS,
-  runVisionQA,
   selectDocumentVersion,
   selectPaperVersion,
-  sendComposeMessage,
   sessionSummaryOf,
   setChatModel,
   setPaperModel,
@@ -310,8 +305,14 @@ function friendlyError(e: unknown): string {
   if (/\b1008\b|reported as leaked|use another api key/.test(m)) {
     return "This Gemini API key is blocked or reported as leaked. Please add a new key in Settings." + devRaw;
   }
+  if (/^(?:gemini|daily gemini|live|server gemini|requested gemini|the request format)/i.test(msg)) {
+    return msg + devRaw;
+  }
+  if (/\b(?:retry after|limit:?\s*0|midnight pacific|quota exhausted|requests_per_day|resets at)\b/i.test(msg)) {
+    return msg + devRaw;
+  }
   if (/\b429\b|busy|rate.?limit|quota|resource.?exhaust/.test(m)) {
-    return "The AI service is briefly busy due to rate limits. Please wait a moment and try again." + devRaw;
+    return (msg.length > 25 && !msg.startsWith("{") ? msg : "The AI service is briefly busy due to rate limits. Please wait a moment and try again.") + devRaw;
   }
   if (/\b408\b|\b504\b|timeout|timed.?out|deadline/.test(m)) {
     return "The request took longer than expected and timed out — please try again." + devRaw;
@@ -1020,14 +1021,10 @@ export default function ChatPage() {
   // THE CAPTURE ENGINE — the offscreen A4 renderer the vision QA and the
   // instant PDF always use (independent of which pane is open).
   const captureRef = useRef<A4CaptureHandle | null>(null);
-  // The vision QA chain guard: max 3 auto-fix rounds per document chain —
-  // after that the loop stands down honestly instead of looping forever.
-  const qaChainRef = useRef<{ docId: string; rounds: number } | null>(null);
   const [vision, setVision] = useState<{
     state: "idle" | "checking" | "ready" | "fixed" | "failed";
     issues?: number;
   }>({ state: "idle" });
-  const lastQaRef = useRef<string>("");
 
   useEffect(() => {
     setChatModelState(getChatModel());
@@ -1916,27 +1913,10 @@ export default function ChatPage() {
                 /* best-effort cleanup */
               }
               void refreshSessions();
-            } else if (e instanceof StreamTurnError) {
-              // The server SAW this turn (real status or mid-stream death) —
-              // never silently re-send it.
-              throw e;
             } else {
-              // Stream path unavailable (older instance / pre-response
-              // network death) — the proven sync path takes over.
-              next = await sendComposeMessage(
-                session.id,
-                text,
-                images.length ? images : undefined,
-                filePayloads.length ? filePayloads : undefined,
-                chatModel,
-                paperModel,
-                aborter.signal,
-                isRegenerate,
-                memoryIndex,
-                pickedTemplateId || undefined,
-                turnTemplateHtml,
-                thinkingLevel
-              );
+              // Never silently re-send the turn to /messages on timeout, abort, or upstream failure —
+              // doing so doubles API quota burn when the server already started or hit 429.
+              throw e;
             }
           }
         } else {
@@ -1993,23 +1973,8 @@ export default function ChatPage() {
               } catch {
                 /* best-effort cleanup */
               }
-            } else if (e instanceof StreamTurnError) {
-              throw e;
             } else {
-              next = await sendComposeMessage(
-                fresh.id,
-                text,
-                images.length ? images : undefined,
-                filePayloads.length ? filePayloads : undefined,
-                chatModel,
-                paperModel,
-                aborter.signal,
-                isRegenerate,
-                memoryIndex,
-                pickedTemplateId || undefined,
-                turnTemplateHtml,
-                thinkingLevel
-              );
+              throw e;
             }
           }
           void refreshSessions();
@@ -2060,31 +2025,9 @@ export default function ChatPage() {
               }
             });
           }
-          // THE FORMAT COPIER (P1): a photo turn that rode NO saved-template
-          // pick offers to keep that page's format — the detect runs OUTSIDE
-          // the turn (never awaited, the landing is never blocked), at most
-          // once per landing, and never while an offer is still on screen.
-          if (images.length > 0 && !turnUsedSavedPick && !formatOfferRef.current) {
-            formatOfferRef.current = true;
-            const firstImage = images[0];
-            void detectFormat({ image_data_url: firstImage })
-              .then((suggestion) => {
-                // a dismiss during the detect never resurrects the offer
-                if (!formatOfferRef.current) return;
-                setFormatOffer({ suggestion, sourceImage: firstImage });
-              })
-              .catch((e) => {
-                // THE HONEST HINT (no auto-retry): a 422 carries the friendly
-                // Roman Urdu detail — surface it in the toast, never crash.
-                formatOfferRef.current = false;
-                setToast(
-                  e instanceof Error && e.message
-                    ? e.message
-                    : "Format detect nahi ho saka."
-                );
-                window.setTimeout(() => setToast(null), 5200);
-              });
-          }
+          // Background format detection is no longer fired automatically on every photo turn
+          // to prevent unprompted extra Gemini API calls and 429 quota spikes.
+          void turnUsedSavedPick;
           // THE RIDE RECORD: any announced retries stay on the reply as quiet
           // chips — the bumps happened, the words/document came anyway.
           if (owned) setLandedRetries(turnRetriesRef.current);
@@ -2202,11 +2145,15 @@ export default function ChatPage() {
           // next to (not instead of) the honest banner below the composer.
           const engine = e instanceof StreamTurnError && e.engine;
           const code = e instanceof StreamTurnError ? (e.upstream ?? e.status) : undefined;
+          const actualAttempts =
+            e instanceof StreamTurnError && typeof e.retriesAttempted === "number"
+              ? e.retriesAttempted
+              : turnRetriesRef.current.length;
           setRetryFailed({
             key: `retry-fail-${Date.now()}`,
             code,
-            attempt: RETRY_MAX_ATTEMPTS,
-            max: RETRY_MAX_ATTEMPTS,
+            attempt: actualAttempts,
+            max: actualAttempts,
             label: engine ? (code ? "Gemini" : undefined) : "Network",
             failed: true,
             // THE HONEST WORDS (#58): the card carries the same simple-language
@@ -2685,101 +2632,8 @@ export default function ChatPage() {
     return () => clearTimeout(t);
   }, [vision.state, vision.issues]);
 
-  useEffect(() => {
-    const doc = session?.document;
-    if (!isHtmlArtifact(doc) || sending) return;
-    const mark = docEventKey(String(doc.doc_id), doc.current);
-    // THE MARK'S REF MIRROR + chat scope: an old artifact re-opened from
-    // the library — or another chat with the same restarted doc id — must
-    // not silently burn a QA round.
-    const qaMark = hl.markRef.current;
-    if (!qaMark || !session || qaMark.sessionId !== session.id || qaMark.key !== mark) return;
-    // THE CHAIN CAP: the auto-fix loop counts rounds per document; a
-    // different doc resets it, and 3 rounds stand down honestly.
-    const chain = qaChainRef.current;
-    const rounds = chain && chain.docId === doc.doc_id ? chain.rounds : 0;
-    if (rounds >= 3) {
-      setVision({ state: "failed" });
-      return;
-    }
-    let cancelled = false;
-    setVision({ state: "checking" });
-    const run = async () => {
-      try {
-        // Let the capture iframe finish laying out (late fonts, images),
-        // and DEFER OUT OF THE ARRIVAL FRAME (found live 2026-11-17: the
-        // capture ran while the arrival choreography painted — the page
-        // froze ~1.5s on every landing). The QA round waits for the pop
-        // to finish and skips itself while the tab is hidden.
-        await new Promise((r) => setTimeout(r, 1600));
-        if (cancelled) return;
-        if (tabIsHidden()) {
-          // THE HONEST EXIT (#85): a hidden tab skips its QA round — but the
-          // pill must not keep pretending the check is running. Stand down;
-          // the round re-runs when the mark/arrival re-arms the effect.
-          setVision({ state: "idle" });
-          return;
-        }
-        const shots =
-          (await captureRef.current?.capturePages(1.0)) ||
-          (await previewRef.current?.capturePages(1.0)) ||
-          [];
-        if (cancelled) return;
-        if (!shots || shots.length === 0) {
-          setVision({ state: "idle" });
-          return;
-        }
-        qaChainRef.current = { docId: doc.doc_id, rounds: rounds + 1 };
-        const res = await runVisionQA(session!.id, doc.doc_id, shots);
-        if (cancelled) return;
-        if (res.verdict === "fixed" && res.document) {
-          // Arm for the fixed version FIRST (the state update re-runs this
-          // effect; the mark keeps it from looping) — and GLOW it: the mark
-          // is STATE now, so the fixed card lights the moment it paints.
-          hl.markArrival(
-            docEventKey(String(res.document.doc_id), res.document.current),
-            session!.id
-          );
-          // THE TRANSCRIPT PATCH: the server persisted the vision_fixed
-          // event, but this device's stream still held only the created
-          // event — the card list, the newest law and the glow never saw
-          // the fix until a full refetch. Append it (idempotent), and save
-          // the patched session so the fix also survives a reload.
-          setSession((prev) => {
-            if (!prev || prev.id !== session!.id) return prev;
-            return appendVisionFixedEvent(prev, res.document!);
-          });
-          saveLocalChat(appendVisionFixedEvent(session!, res.document!));
-          setVision({ state: "fixed", issues: res.issues?.length || 0 });
-          // The fixed card pops into the stream — point at it. THE LAST
-          // match, never the first: two cards of one document share the
-          // data-doc-card id, and the FIRST in DOM order is the OLD card.
-          window.setTimeout(() => {
-            const fixedCards = window.document.querySelectorAll(
-              `[data-doc-card="${res.document?.doc_id}"]`
-            );
-            triggerGuidancePop(
-              fixedCards.length ? fixedCards[fixedCards.length - 1] : null,
-              "Auto-fixed ✓ — tap to view",
-              "emerald",
-              { badgeId: "sd-badge-vision-fixed", badgeMs: 2800 }
-            );
-          }, 500);
-        } else if (res.verdict === "ready") {
-          setVision({ state: "ready" });
-        } else {
-          // fix_failed / unknown — stand down honestly, keep the current art.
-          setVision(res.verdict === "fix_failed" ? { state: "failed" } : { state: "idle" });
-        }
-      } catch {
-        if (!cancelled) setVision({ state: "idle" });
-      }
-    };
-    void run();
-    return () => {
-      cancelled = true;
-    };
-  }, [session?.document, session?.id, sending]);
+  // Disabled automatic post-render Vision QA loop (up to 6 extra Vision/HTML calls per paper)
+  // to preserve Free Tier / project quota and prevent silent 429 bursts after every paper.
 
   // ---- Session actions -----------------------------------------------------
 
@@ -3226,52 +3080,8 @@ export default function ChatPage() {
     });
   }, []);
 
-  // THE REFERENCE CARD (#71, the lean web search): a landed paper fires ONE
-  // on-demand lookup for its topic — open study PDFs + YouTube explainers,
-  // metadata only, zero archive. Once per session+topic; documents skip
-  // (the radar speaks exam, not letters). `paper` is the component's
-  // existing derived session paper (declared with the derived state).
-  useEffect(() => {
-    const docArt = isHtmlArtifact(session?.document) ? session.document : null;
-    if (!session || (!paper && !docArt)) return;
-    const docLooksAcademic =
-      Boolean(paper) ||
-      Boolean(session.intake?.subject_name) ||
-      /\b(exam|paper|test|quiz|worksheet|syllabus|notes|mcq|islamiat|sindhi|urdu|english|math|science|physics|chemistry|biology|history|geography|bsek|fbise)\b/i.test(
-        `${docArt?.title || ""} ${docArt?.template || ""} ${session.intake?.topics || ""}`
-      );
-    if (!docLooksAcademic) return;
-    const klass = (paper?.header?.class_or_grade || session.intake?.class_or_grade || "").trim();
-    const subject = (paper?.header?.subject_name || session.intake?.subject_name || "").trim();
-    const topic = (session.intake?.topics || subject || docArt?.title || "").trim();
-    if (!topic || topic.length < 3) return;
-    const key = `${session.id}::${topic}::${klass}`;
-    if (referenceFetchedRef.current === key) return;
-    referenceFetchedRef.current = key;
-    setReferenceOffer({ topic, videos: [], pdfs: [], loading: true });
-    let dead = false;
-    fetchTopicRadar(topic, klass, subject)
-      .then((out) => {
-        if (dead) return;
-        if (!out || out.status !== "ready" || (!out.videos?.length && !out.pdfs?.length)) {
-          setReferenceOffer(null); // an empty radar shows nothing
-          return;
-        }
-        setReferenceOffer({
-          topic,
-          videos: out.videos || [],
-          pdfs: out.pdfs || [],
-          loading: false,
-          cached: out.cached,
-        });
-      })
-      .catch(() => {
-        if (!dead) setReferenceOffer(null);
-      });
-    return () => {
-      dead = true;
-    };
-  }, [session, session?.id, paper, session?.document, session?.intake]);
+  // Disabled automatic post-paper Topic Radar lookup (background Google Search call after every document)
+  // because citations already ride the main Hydrogen turn and silent background searches burn quota.
 
   // ---- Attachments: photos & PDFs, NOTHING auto-sends ---------------------
 
@@ -6351,6 +6161,11 @@ export default function ChatPage() {
         onPickThinking={(id) => {
           setThinkingLevelState(id);
           setThinkingLevel(id);
+        }}
+        onOpenGroqKey={() => {
+          setModelPickerOpen(false);
+          setSettingsInitialTab("aikey");
+          setSettingsOpen(true);
         }}
         onClose={() => setModelPickerOpen(false)}
       />
